@@ -160,6 +160,34 @@ def test_refresh_posts_form():
                           "refresh_token": "r1"}
 
 
+@pytest.mark.parametrize("call", [
+    lambda s: oidc.refresh(s, BASE, refresh_token="r1", issuer=ISSUER),
+    lambda s: oidc.exchange_code(s, BASE, code="c", verifier="v",
+                                 redirect_uri="http://127.0.0.1:5/auth_result", issuer=ISSUER),
+])
+def test_token_calls_wait_longer_for_the_answer_than_for_the_connection(call):
+    # A read timeout is the one failure where the server may already have spent
+    # the refresh token (or code): it rotates before answering, so an answer
+    # given up on is a sign-out at the next refresh. Seen in the field: a 3 s
+    # read timeout on a slow connection, then invalid_grant "not valid for this
+    # server". A connect timeout is harmless and stays short.
+    s = FakeSession(token_answer())
+    call(s)
+    connect, read = s.calls[0][2]["timeout"]
+    assert connect == oidc.REQUEST_TIMEOUT
+    assert read > oidc.REQUEST_TIMEOUT
+
+
+def test_token_wait_fits_inside_the_keepalive_margin():
+    # The keep-alive starts refreshing at <= margin (20 s) left and ticks every
+    # interval (5 s), so the first attempt can begin with margin - interval
+    # left. The whole wait must end before the session would.
+    from tclauncher.auth import SessionKeepAlive
+    keepalive = SessionKeepAlive(session_manager=None, digest="")
+    connect, read = oidc.TOKEN_TIMEOUT
+    assert connect + read < keepalive.margin - keepalive.interval
+
+
 def test_invalid_grant_is_refused():
     s = FakeSession(_Resp(400, {"error": "invalid_grant", "error_description": "gone"}))
     with pytest.raises(TokenRefused):
