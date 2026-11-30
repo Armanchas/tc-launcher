@@ -234,6 +234,16 @@ is kept; wait a moment and press Play again.
 Read `~/.tclauncher/game.log` and look for `Client API initialized 1`, which
 means Steam was fine, versus `conditions not met`, which means it was not.
 
+**A controller does nothing, or acts twice**
+
+Turn off Steam Input for the game. It runs as Spacewar (app 480), so in Steam
+find Spacewar's controller settings and disable Steam Input there, then
+restart the game. On Linux, when the game's mod brings its own controller
+support, the launcher loads it in place of Proton's built-in one by itself;
+the `WINEDLLOVERRIDES` line in the diagnostics block shows `xinput1_3=n,b`.
+If you set `WINEDLLOVERRIDES` yourself and it names `xinput1_3`, your setting
+is used instead.
+
 **Nothing happens on the first Play (Linux)**
 
 Expected while the runtime downloads and the prefix builds. Watch

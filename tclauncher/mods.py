@@ -23,6 +23,20 @@ MOD_FILE = "mods.json"
 ORIGINALS_DIR = "mod-originals"
 
 
+def installed_by_mod(game_dir: str, relpath: str) -> bool:
+    """Whether an installed mod put `relpath` (e.g. a replacement DLL) into the
+    game, by the install record. Compared case-insensitively, as Windows and
+    Wine resolve names. Never raises: an unreadable record means no."""
+    want = relpath.replace("\\", "/").lower()
+    try:
+        with open(os.path.join(game_dir, MOD_FILE), encoding="utf-8") as f:
+            record = json.load(f)
+        return any(str(name).replace("\\", "/").lower() == want
+                   for mod in record.values() for name in mod.get("files", []))
+    except Exception:
+        return False
+
+
 class ModStatus(Enum):
     NOT_INSTALLED = "Not installed"
     UPDATE_AVAILABLE = "Update available"

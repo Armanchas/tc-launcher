@@ -20,6 +20,7 @@ from typing import Callable
 from .config import GAME_LOG, ConfigManager
 from .desktop import clean_child_env
 from .diagnostics import format_launch_diagnostics, steam_login_summary
+from .mods import installed_by_mod
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +349,28 @@ def diagnostic_lines(env: dict, game_exe_dir: str) -> list[str]:
     return lines
 
 
+#: tc_update's controller support replaces this DLL (a from-scratch XInput
+#: that reads PlayStation pads over HID). Proton loads its builtin xinput1_3
+#: even when the game folder has one, so the mod's copy only runs with a
+#: native override -- see with_native_override.
+MOD_XINPUT_RELPATH = "Prospect/Binaries/Win64/xinput1_3.dll"
+
+
+def with_native_override(overrides: str, dll: str) -> str:
+    """`overrides` (a WINEDLLOVERRIDES value) plus "<dll>=n,b", unless it
+    already says anything about `dll`: the player's own setting wins."""
+    for entry in overrides.split(";"):
+        names = entry.partition("=")[0]
+        for name in names.split(","):
+            name = name.strip().lower()
+            if name.endswith(".dll"):
+                name = name[:-4]
+            if name == dll.lower():
+                return overrides
+    mine = f"{dll}=n,b"
+    return f"{overrides};{mine}" if overrides else mine
+
+
 def parse_gamescope_args(text: str) -> list[str]:
     """Split the Gamescope arguments as typed; ValueError on bad quoting."""
     return shlex.split(text)
@@ -411,6 +434,9 @@ class GameRunner:
         env["WINEPREFIX"] = os.path.expanduser(self.config.wine_prefix)
         env["PROTONPATH"] = self.config.proton_path
         env["STORE"] = "none"
+        if installed_by_mod(self.config.game_dir, MOD_XINPUT_RELPATH):
+            env["WINEDLLOVERRIDES"] = with_native_override(
+                env.get("WINEDLLOVERRIDES", ""), "xinput1_3")
         # GAMEID drives the appid umu passes to the game: umu parses the part
         # after "umu-", so "umu-480" yields SteamAppId 480 (Spacewar). The
         # default "umu-default" yields an invalid appid and Steam init fails.
