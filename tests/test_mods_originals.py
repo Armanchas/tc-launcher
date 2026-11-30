@@ -142,6 +142,10 @@ def test_an_archive_path_cannot_reach_outside_the_game_folder(tmp_path, monkeypa
     outside.write_bytes(b"not the game's")
     _install(manager, _release(manager, "1", {"../outside.txt": b"x"}))
     assert outside.read_bytes() == b"not the game's"
-    assert not (game / ORIGINALS_DIR / ".." / "outside.txt").exists()
+    # Nothing inside the game was overwritten, so nothing may be kept. (The
+    # old check, mod-originals/../outside.txt, could not fail on Linux: the
+    # path resolves only if mod-originals exists. Windows resolves ".." by
+    # text, to the game/outside.txt extraction rightly wrote.)
+    assert not (game / ORIGINALS_DIR).exists()
     manager.uninstall_mod(manager.installed_mods["antykoko/tc_update"])
     assert outside.read_bytes() == b"not the game's"

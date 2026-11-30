@@ -45,7 +45,7 @@ from ..platforms import IS_WINDOWS
 from ..updater import DEFAULT_REPO
 from ..version import APP_VERSION
 from . import icons
-from .theme import ACCENT, OK, TEXT, TEXT_DIM, WARN
+from .theme import ACCENT, EXPAND_BUTTON_PX, OK, TEXT, TEXT_DIM, WARN
 from .widgets import Switch
 from .workers import run_worker
 
@@ -702,6 +702,9 @@ class MatchCard(QFrame):
 
         self.names = _dim("")
         self.names.setWordWrap(True)
+        # At least the chevron's height, so a card with one is no taller than
+        # one without -- Windows' font gives a shorter line than the chevron.
+        self.names.setMinimumHeight(EXPAND_BUTTON_PX)
         self.expand_button: QPushButton | None = None
         if row.players:
             bottom = QHBoxLayout()

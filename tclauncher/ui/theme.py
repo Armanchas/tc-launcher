@@ -19,6 +19,9 @@ BORDER = "#333a44"
 TEXT = "#e7eaee"
 TEXT_DIM = "#98a0ab"
 
+#: The Online section's chevron; MatchCard sizes the names line to match.
+EXPAND_BUTTON_PX = 16
+
 OK = "#37c46b"
 WARN = "#f1c40f"
 BAD = "#e5533c"
@@ -254,7 +257,8 @@ QPushButton#closeButton:hover {{ background-color: {BORDER}; }}
    radius exactly half the height (Qt drops a larger one). */
 QPushButton#expandButton {{
     background-color: transparent; border: none; border-radius: 8px;
-    min-width: 16px; max-width: 16px; min-height: 16px; max-height: 16px; padding: 0;
+    min-width: {EXPAND_BUTTON_PX}px; max-width: {EXPAND_BUTTON_PX}px;
+    min-height: {EXPAND_BUTTON_PX}px; max-height: {EXPAND_BUTTON_PX}px; padding: 0;
 }}
 QPushButton#expandButton:hover {{ background-color: {BORDER}; }}
 

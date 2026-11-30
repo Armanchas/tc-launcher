@@ -221,11 +221,17 @@ def test_expanded_card_survives_the_minute_rerender(make):
     assert card.names.text() == "P0, P1, P2, P3, P4, P5"
 
 
-def test_chevron_does_not_make_the_card_taller(make, qapp):
+@pytest.mark.parametrize("label_font", [None, "8px"])
+def test_chevron_does_not_make_the_card_taller(make, qapp, label_font):
+    """The chevron is a fixed 16 px. Linux's fallback fonts make a names line
+    taller than that anyway; Windows' Segoe UI does not, and only there did the
+    chevron add 3 px. The small font makes this case run on every OS."""
     from tclauncher.ui.theme import apply_theme
     apply_theme(qapp)
     section = make(FakeBackend([], [_match(id="s", players=_names(4)),
                                     _match(id="b", players=_names(6))]))
+    if label_font:
+        section.setStyleSheet(f"QLabel {{ font-size: {label_font}; }}")
     section.refresh()
     small, big = _cards(section)
     assert big.expand_button is not None
