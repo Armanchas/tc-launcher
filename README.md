@@ -234,6 +234,15 @@ is kept; wait a moment and press Play again.
 Read `~/.tclauncher/game.log` and look for `Client API initialized 1`, which
 means Steam was fine, versus `conditions not met`, which means it was not.
 
+**"Game files changed" when pressing Play**
+
+The launcher won't start the game while the game's pak folders hold a pak it
+doesn't know (one that is neither part of the game nor installed by a mod), or
+while a game file is changed or missing. The dialog lists each file. Remove the
+unknown ones; for a changed or missing game file, restore it from your copy of
+the game. Paks under `Prospect/Saved/Paks` in your local app data are always
+listed: nothing legitimate goes there.
+
 **A controller does nothing, or acts twice**
 
 Turn off Steam Input for the game. It runs as Spacewar (app 480), so in Steam

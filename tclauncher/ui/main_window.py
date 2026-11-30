@@ -23,10 +23,11 @@ from ..auth import LaunchAuth, SessionCheck, SessionKeepAlive, SessionManager
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..config import LAUNCHER_USERDIR, PROTOCOL_VERSION, ConfigManager
 from ..desktop import open_path
+from ..gamefiles import check_game_files, describe
 from ..avatar import resolve_avatar, valid_steam_id
 from ..mods import ModManager
 from ..oidc import Protocol
-from ..platforms import game_log_path, steam_install_path
+from ..platforms import game_log_path, saved_paks_dir, steam_install_path
 from ..playtime import PLAYTIME_FILE, PlaySession, PlayTimeStore, format_last_played, format_play_time
 from ..presence import start_presence
 from ..runner import GAME_LOG, GameRunner, steam_preflight_issue
@@ -769,6 +770,11 @@ class MainWindow(QMainWindow):
                 return "mods_unavailable", ""
             if not self.mod_manager.are_mods_installed(refresh=False):
                 return "mods", ""
+            # Paks nobody shipped, or a changed vanilla exe: refused before
+            # the mod report, so a refused install never reaches the server.
+            problems = check_game_files(self.config.game_dir, saved_paks_dir(self.config))
+            if problems:
+                return "game_files", problems
             # Only valid right after are_mods_installed() (see attestation()).
             digest = self.mod_manager.attestation()
             return self.session_manager.prepare_launch(digest), digest
@@ -785,6 +791,13 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Mods verification failed",
                                  "Failed to verify mod installations. Open Mods (top right) and "
                                  "install missing mods or reinstall corrupted mods.")
+            return
+        if result == "game_files":
+            self._launch_failed(None)
+            problems = digest  # this outcome carries the problems, not a digest
+            logger.warning("Play refused by the game-file check: %s",
+                           "; ".join(f"{p.kind} {p.path}" for p in problems))
+            QMessageBox.critical(self, "Game files changed", describe(problems))
             return
         if result == "mods_unavailable":
             self._launch_failed(None)

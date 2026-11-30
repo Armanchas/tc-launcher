@@ -317,3 +317,28 @@ def test_online_chip_without_a_server_opens_server(window):
     win.config.backend_data = None
     win.chip_online.click()
     assert win.overlay.current_section() == "server"
+
+
+def test_unknown_paks_refuse_play_with_the_list(window, monkeypatch):
+    from tclauncher.gamefiles import GameFileProblem, describe
+    win = window()
+    shown, launched = [], []
+    monkeypatch.setattr(main_window.QMessageBox, "critical",
+                        lambda parent, title, text: shown.append((title, text)))
+    monkeypatch.setattr(win.runner, "launch", lambda **k: launched.append(k))
+    problems = [GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]
+    win._on_preflight_done(("game_files", problems))
+    assert shown == [("Game files changed", describe(problems))]
+    assert launched == []
+
+
+def test_a_game_file_refusal_is_logged(window, monkeypatch, caplog):
+    """Testers send launcher.log, not screenshots: the refusal must be in it."""
+    import logging
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    monkeypatch.setattr(main_window.QMessageBox, "critical", lambda *a: None)
+    with caplog.at_level(logging.WARNING, logger="tclauncher.ui.main_window"):
+        win._on_preflight_done(("game_files", [
+            GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]))
+    assert "Prospect/Content/Paks/melee_P.pak" in caplog.text
