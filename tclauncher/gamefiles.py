@@ -26,19 +26,42 @@ EXE_RELPATH = "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe"
 SHOWN_MAX = 10
 
 _LABELS = {"unknown": "Unknown pak", "modified": "Modified game file",
-           "missing": "Missing game file"}
+           "missing": "Missing game file", "unreadable": "Couldn't read"}
 
 
 class GameFileProblem(NamedTuple):
-    kind: str   # "unknown", "modified" or "missing"
+    kind: str   # "unknown", "modified", "missing" or "unreadable"
     path: str   # posix game-relative; absolute for a pak in Saved/Paks
 
 
-def _paks_under(folder: str):
-    for root, _dirs, files in os.walk(folder):
-        for name in files:
-            if name.lower().endswith(".pak"):
-                yield os.path.join(root, name)
+def _paks_under(folder: str, unreadable: list[str]):
+    """Every *.pak under `folder`, following folder links as UE and Wine do;
+    each real folder is listed once, so a link loop ends. A folder that cannot
+    be listed goes to `unreadable` (an absent one is simply empty)."""
+    listed: set[str] = set()
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        real = os.path.realpath(current)
+        if real in listed:
+            continue
+        listed.add(real)
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unreadable.append(current)
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    pending.append(entry.path)
+                elif entry.is_file() and entry.name.lower().endswith(".pak"):
+                    yield entry.path
+            except OSError:
+                unreadable.append(entry.path)
 
 
 def check_game_files(game_dir: str, saved_paks_dir: str,
@@ -49,34 +72,49 @@ def check_game_files(game_dir: str, saved_paks_dir: str,
     vanilla = {rel.lower(): (rel, size) for rel, size in vanilla_paks.items()}
     problems: list[GameFileProblem] = []
     seen: set[str] = set()
+    unreadable: list[str] = []
+
+    def rel(path: str) -> str:
+        return os.path.relpath(path, game_dir).replace(os.sep, "/")
 
     for pak_dir in GAME_PAK_DIRS:
-        for path in _paks_under(os.path.join(game_dir, *pak_dir.split("/"))):
-            rel = os.path.relpath(path, game_dir).replace(os.sep, "/")
-            key = rel.lower()
+        for path in _paks_under(os.path.join(game_dir, *pak_dir.split("/")), unreadable):
+            key = rel(path).lower()
             if key in mods:
                 continue
             if key not in vanilla:
-                problems.append(GameFileProblem("unknown", rel))
+                problems.append(GameFileProblem("unknown", rel(path)))
                 continue
             seen.add(key)
-            if os.path.getsize(path) != vanilla[key][1]:
-                problems.append(GameFileProblem("modified", rel))
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                problems.append(GameFileProblem("unreadable", rel(path)))
+                continue
+            if size != vanilla[key][1]:
+                problems.append(GameFileProblem("modified", rel(path)))
+    problems += [GameFileProblem("unreadable", rel(path)) for path in unreadable]
+    unreadable.clear()
 
-    for key, (rel, _size) in vanilla.items():
+    for key, (name, _size) in vanilla.items():
         if key not in seen and key not in mods:
-            problems.append(GameFileProblem("missing", rel))
+            problems.append(GameFileProblem("missing", name))
 
     # Nothing legitimate puts a pak in Saved/Paks, so every one is unknown.
-    for path in _paks_under(saved_paks_dir):
+    for path in _paks_under(saved_paks_dir, unreadable):
         problems.append(GameFileProblem("unknown", path))
+    problems += [GameFileProblem("unreadable", path) for path in unreadable]
 
     if EXE_RELPATH.lower() not in mods:
         exe = os.path.join(game_dir, *EXE_RELPATH.split("/"))
         if not os.path.isfile(exe):
             problems.append(GameFileProblem("missing", EXE_RELPATH))
-        elif get_file_xxh128(exe) != vanilla_exe:
-            problems.append(GameFileProblem("modified", EXE_RELPATH))
+        else:
+            try:
+                if get_file_xxh128(exe) != vanilla_exe:
+                    problems.append(GameFileProblem("modified", EXE_RELPATH))
+            except OSError:
+                problems.append(GameFileProblem("unreadable", EXE_RELPATH))
 
     return sorted(problems, key=lambda p: p.path)
 

@@ -342,3 +342,34 @@ def test_a_game_file_refusal_is_logged(window, monkeypatch, caplog):
         win._on_preflight_done(("game_files", [
             GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]))
     assert "Prospect/Content/Paks/melee_P.pak" in caplog.text
+
+
+def test_a_game_file_refusal_clears_a_stale_mods_warning(window, monkeypatch):
+    """The mod check passed to get here: a warning on the Mods chip from an
+    earlier failure would point at the wrong problem."""
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    attention = []
+    monkeypatch.setattr(win, "_set_mods_attention", attention.append)
+    monkeypatch.setattr(main_window.QMessageBox, "critical", lambda *a: None)
+    win._on_preflight_done(("game_files", [GameFileProblem("unknown", "x.pak")]))
+    assert attention == [False]
+
+
+def test_preflight_checks_game_files_before_the_mod_report(window, monkeypatch):
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    problems = [GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]
+    checked, reported = [], []
+    monkeypatch.setattr(main_window, "steam_preflight_issue", lambda *a: None)
+    monkeypatch.setattr(win.mod_manager, "load_mods", lambda: True)
+    monkeypatch.setattr(win.mod_manager, "are_mods_installed", lambda refresh: True)
+    monkeypatch.setattr(main_window, "check_game_files",
+                        lambda game_dir, saved: checked.append((game_dir, saved)) or problems)
+    monkeypatch.setattr(win.session_manager, "prepare_launch", reported.append)
+    win.worker_calls.clear()
+    win._start_play()
+    preflight = win.worker_calls[-1][0]
+    assert preflight() == ("game_files", problems)
+    assert checked == [(win.config.game_dir, main_window.saved_paks_dir(win.config))]
+    assert reported == []

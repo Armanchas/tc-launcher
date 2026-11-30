@@ -793,6 +793,7 @@ class MainWindow(QMainWindow):
                                  "install missing mods or reinstall corrupted mods.")
             return
         if result == "game_files":
+            self._set_mods_attention(False)  # the mod check passed to get here
             self._launch_failed(None)
             problems = digest  # this outcome carries the problems, not a digest
             logger.warning("Play refused by the game-file check: %s",

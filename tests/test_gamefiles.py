@@ -157,3 +157,66 @@ def test_describe_caps_long_lists():
     assert lines[:10] == [f"Unknown pak: {PAKS}/c{i:02}.pak" for i in range(10)]
     assert lines[10] == "…and 15 more"
     assert lines[-1] == "Remove or restore these files, then press Play."
+
+
+# --- what the scan can't read, and folders that are links ---
+
+def test_a_pak_that_cant_be_read_is_reported_not_raised(game, saved, monkeypatch):
+    import tclauncher.gamefiles as gamefiles
+    real = gamefiles.os.path.getsize
+
+    def getsize(path):
+        if path.endswith("pakchunk0-WindowsNoEditor.pak"):
+            raise PermissionError(13, "denied")
+        return real(path)
+
+    monkeypatch.setattr(gamefiles.os.path, "getsize", getsize)
+    assert _check(game, saved) == [GameFileProblem("unreadable", VANILLA_PAK)]
+
+
+def test_an_exe_that_cant_be_read_is_reported_not_raised(game, saved, monkeypatch):
+    import tclauncher.gamefiles as gamefiles
+
+    def locked(path):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(gamefiles, "get_file_xxh128", locked)
+    assert _check(game, saved) == [GameFileProblem("unreadable", EXE)]
+
+
+def test_a_folder_that_cant_be_listed_is_reported(game, saved, monkeypatch):
+    import tclauncher.gamefiles as gamefiles
+    _write(game, f"{PAKS}/~mods/hidden.pak")
+    real = gamefiles.os.scandir
+
+    def scandir(path):
+        if os.path.basename(path) == "~mods":
+            raise PermissionError(13, "denied")
+        return real(path)
+
+    monkeypatch.setattr(gamefiles.os, "scandir", scandir)
+    assert _check(game, saved) == [GameFileProblem("unreadable", f"{PAKS}/~mods")]
+
+
+def _link_dir(target, link):
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this account cannot create folder links")
+
+
+def test_a_pak_in_a_linked_folder_is_found(game, saved, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    _write(str(elsewhere), "cheat.pak")
+    _link_dir(str(elsewhere), os.path.join(game, *PAKS.split("/"), "linked"))
+    assert _check(game, saved) == [GameFileProblem("unknown", f"{PAKS}/linked/cheat.pak")]
+
+
+def test_a_folder_link_loop_ends(game, saved):
+    paks = os.path.join(game, *PAKS.split("/"))
+    _link_dir(paks, os.path.join(paks, "again"))
+    assert _check(game, saved) == []
+
+
+def test_describe_names_what_couldnt_be_read():
+    assert describe([GameFileProblem("unreadable", EXE)]).splitlines()[0] == f"Couldn't read: {EXE}"

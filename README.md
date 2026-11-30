@@ -241,7 +241,9 @@ doesn't know (one that is neither part of the game nor installed by a mod), or
 while a game file is changed or missing. The dialog lists each file. Remove the
 unknown ones; for a changed or missing game file, restore it from your copy of
 the game. Paks under `Prospect/Saved/Paks` in your local app data are always
-listed: nothing legitimate goes there.
+listed: nothing legitimate goes there. A `Couldn't read:` line means the
+launcher was not allowed to open that file or folder; check its permissions,
+or whether another program (an antivirus scan) has it open, then try again.
 
 **A controller does nothing, or acts twice**
 
