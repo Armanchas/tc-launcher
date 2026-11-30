@@ -20,6 +20,7 @@ from .config import LAUNCHER_USERDIR, ConfigManager
 logger = logging.getLogger(__name__)
 
 MOD_FILE = "mods.json"
+ORIGINALS_DIR = "mod-originals"
 
 
 class ModStatus(Enum):
@@ -180,11 +181,48 @@ class ModManager:
                 paths.add(Path(file))
         return paths
 
+    def _member_path(self, root: str, name: str) -> str | None:
+        """Where `extractall` puts archive member `name` under `root`, or None
+        if nothing would land there. Same rules as zipfile: drive and leading
+        separators dropped, and every "", "." and ".." component skipped -- so
+        a recorded "../x" names the file extraction wrote, never one outside."""
+        parts = [p for p in os.path.splitdrive(name)[1].replace("\\", "/").split("/")
+                 if p not in ("", ".", "..")]
+        return os.path.join(root, *parts) if parts else None
+
+    def _original_path(self, name: str) -> str | None:
+        return self._member_path(os.path.join(self.config.game_dir, ORIGINALS_DIR), name)
+
+    def _keep_originals(self, names: list[str]) -> list[str]:
+        """Move each game file the archive is about to overwrite into
+        ORIGINALS_DIR, and return the names moved. A file whose original is
+        already kept is left to be overwritten: the kept one is the vanilla
+        file, and what sits in the game may be a mod's, from an install that
+        never recorded itself."""
+        moved = []
+        for name in names:
+            target = self._member_path(self.config.game_dir, name)
+            kept = self._original_path(name)
+            if target is None or kept is None or not os.path.isfile(target) or os.path.exists(kept):
+                continue
+            os.makedirs(os.path.dirname(kept), exist_ok=True)
+            os.replace(target, kept)
+            moved.append(name)
+        return moved
+
+    def _restore_original(self, name: str):
+        target = self._member_path(self.config.game_dir, name)
+        kept = self._original_path(name)
+        if target is not None and kept is not None and os.path.isfile(kept):
+            os.replace(kept, target)
+
     def uninstall_mod(self, mod: LocalModManifest):
+        """Delete what the mod wrote and put back any game file it replaced."""
         for file in mod["files"]:
-            filepath = os.path.join(self.config.game_dir, file)
-            if os.path.exists(filepath):
+            filepath = self._member_path(self.config.game_dir, file)
+            if filepath is not None and os.path.exists(filepath):
                 os.remove(filepath)
+            self._restore_original(file)
 
     def install_mod(self, mod: Mod, on_progress: Callable | None = None):
         """Install or reinstall a mod; updates mods.json. Raises on failure."""
@@ -209,6 +247,14 @@ class ModManager:
             self.backend.download(mod["url"], cache_path, on_progress)
 
         with ZipFile(cache_path) as z:
-            z.extractall(self.config.game_dir)
             files = [name for name in z.namelist() if not name.endswith("/")]
+            moved = self._keep_originals(files)
+            try:
+                z.extractall(self.config.game_dir)
+            except BaseException:
+                # mods.json will not list these files, so nothing would ever
+                # put the originals back: do it now, over whatever was written.
+                for name in moved:
+                    self._restore_original(name)
+                raise
         return files
