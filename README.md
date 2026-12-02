@@ -245,6 +245,16 @@ listed: nothing legitimate goes there. A `Couldn't read:` line means the
 launcher was not allowed to open that file or folder; check its permissions,
 or whether another program (an antivirus scan) has it open, then try again.
 
+**"The game's exe is missing" (the launcher asks for the game files again)**
+
+The folder you picked is the game, but `Prospect-Win64-Shipping.exe` is gone
+from `Prospect/Binaries/Win64`. On launcher 1.2.2 and older this happens when a
+mod that brings its own exe is removed, for example after switching to a
+server that does not offer it; an antivirus can also remove an edited exe.
+Reinstall the game files (or copy the exe back from another copy of the game),
+then press Play. Newer launchers keep the original exe when a mod replaces it
+and put it back when the mod is removed.
+
 **A controller does nothing, or acts twice**
 
 Turn off Steam Input for the game. It runs as Spacewar (app 480), so in Steam

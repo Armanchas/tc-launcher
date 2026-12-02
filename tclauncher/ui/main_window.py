@@ -52,6 +52,16 @@ logger = logging.getLogger(__name__)
 SIGNIN_UNREACHABLE = "Couldn't reach the sign-in server. Try again in a moment."
 MODS_NOT_CONFIRMED = "Couldn't confirm your mods with the server. Try again in a moment."
 MODS_UNAVAILABLE = "Couldn't get the mod list from the server. Try again in a moment."
+# The game-files notice. EXE_MISSING is for a folder that is the game minus its
+# exe (config.game_exe_missing): reinstalling is the fix, not locating.
+NOTICE_NOT_SET = "Game files not set — the install folder is usually named 'Release'"
+NOTICE_EXE_MISSING = ("The game's exe is missing — a mod or your antivirus may have "
+                      "removed it. Reinstall the game files, or pick another folder.")
+LOCATE_EXE_MISSING = (
+    "That folder holds The Cycle, but "
+    "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe is missing — a mod or "
+    "your antivirus may have removed it.\n\n"
+    "Reinstall the game files, or pick another folder.")
 
 
 #: The player count refreshes this often while the game runs (5 s otherwise).
@@ -221,9 +231,9 @@ class MainWindow(QMainWindow):
         notice_dot = QLabel()
         notice_dot.setPixmap(icons.pixmap(icons.DOT, STATUS_COLORS["waiting"], 12, filled=True))
         notice_layout.addWidget(notice_dot)
-        notice_text = QLabel("Game files not set — the install folder is usually named 'Release'")
-        notice_text.setWordWrap(True)
-        notice_layout.addWidget(notice_text, 1)
+        self.game_notice_text = QLabel(NOTICE_NOT_SET)
+        self.game_notice_text.setWordWrap(True)
+        notice_layout.addWidget(self.game_notice_text, 1)
         self.btn_locate = QPushButton("Locate…")
         self.btn_locate.setObjectName("link")
         self.btn_locate.setCursor(Qt.PointingHandCursor)
@@ -428,6 +438,8 @@ class MainWindow(QMainWindow):
         game_dir_ok = self.config.has_valid_game_dir()
         self._primary_action = primary_action(state, game_dir_ok)
         self.game_notice.setVisible(not game_dir_ok)
+        self.game_notice_text.setText(
+            NOTICE_EXE_MISSING if self.config.game_exe_missing() else NOTICE_NOT_SET)
         self.account_title.setText(account_title(state, self.config.steam_name))
         addr = self.config.server_discovery_addr
         self.account_server.setText((urlparse(addr).netloc or addr) if addr else "No server selected")
@@ -704,7 +716,11 @@ class MainWindow(QMainWindow):
         previous = self.config.game_dir
         self.config.game_dir = path
         if not self.config.has_valid_game_dir():
+            exe_missing = self.config.game_exe_missing()
             self.config.game_dir = previous
+            if exe_missing:
+                QMessageBox.warning(self, "Game exe missing", LOCATE_EXE_MISSING)
+                return
             QMessageBox.warning(
                 self, "The Cycle not found",
                 "That folder does not contain The Cycle game files.\n\n"

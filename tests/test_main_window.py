@@ -4,6 +4,7 @@ run_worker call is recorded instead of run."""
 
 import importlib.util
 import json
+import os
 import time
 
 import pytest
@@ -12,6 +13,67 @@ from tclauncher.config import GAME_EXE_RELPATH, ConfigManager
 from tclauncher.oidc import Protocol
 from tclauncher.ui import main_window, settings_sections
 from tclauncher.ui.main_window import MainWindow, account_title
+
+
+def test_notice_says_exe_missing(window):
+    """The folder is the game but the exe is gone (a mod uninstall on 1.2.2
+    deleted it): say so, not "game files not set"."""
+    win = window()
+    os.remove(win.config.game_exe())
+    win._refresh_account_ui()
+    assert win.game_notice.isVisible()
+    assert win.game_notice_text.text() == main_window.NOTICE_EXE_MISSING
+
+
+def test_notice_says_not_set_for_an_unrelated_folder(window, tmp_path):
+    win = window()
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    win.config.game_dir = str(other)
+    win._refresh_account_ui()
+    assert win.game_notice.isVisible()
+    assert win.game_notice_text.text() == main_window.NOTICE_NOT_SET
+
+
+def test_notice_hidden_and_text_back_once_the_exe_returns(window):
+    win = window()
+    exe = win.config.game_exe()
+    data = open(exe, "rb").read()
+    os.remove(exe)
+    win._refresh_account_ui()
+    with open(exe, "wb") as f:
+        f.write(data)
+    win._refresh_account_ui()
+    assert not win.game_notice.isVisible()
+
+
+def test_locate_refusal_names_the_missing_exe(window, tmp_path, monkeypatch):
+    win = window()
+    picked = tmp_path / "other-install"
+    (picked / "Prospect").mkdir(parents=True)
+    monkeypatch.setattr(main_window.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(picked))
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning",
+                        lambda parent, title, text: shown.append((title, text)))
+    before = win.config.game_dir
+    win.locate_game_files()
+    assert win.config.game_dir == before
+    assert shown and shown[0][0] == "Game exe missing"
+    assert "Reinstall the game files" in shown[0][1]
+
+
+def test_locate_refusal_for_an_unrelated_folder_is_unchanged(window, tmp_path, monkeypatch):
+    win = window()
+    picked = tmp_path / "photos"
+    picked.mkdir()
+    monkeypatch.setattr(main_window.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(picked))
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning",
+                        lambda parent, title, text: shown.append((title, text)))
+    win.locate_game_files()
+    assert shown and shown[0][0] == "The Cycle not found"
 
 
 def test_account_title():

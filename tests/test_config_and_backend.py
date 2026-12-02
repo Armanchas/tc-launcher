@@ -1,7 +1,7 @@
 import json
 
 from tclauncher.backend import BackendClient, ServerDiscoveryStatus
-from tclauncher.config import DEFAULT_DISCORD_CLIENT_ID, ConfigManager
+from tclauncher.config import DEFAULT_DISCORD_CLIENT_ID, GAME_EXE_RELPATH, ConfigManager
 
 
 def test_config_roundtrip(tmp_path):
@@ -23,6 +23,42 @@ def test_config_roundtrip(tmp_path):
     assert loaded.run_args == ["-log"]
     assert loaded.env_vars == {"A": "1"}
     assert loaded.use_mangohud is True
+
+
+def test_game_exe_missing(tmp_path):
+    """True only when the folder is the game (it has Prospect/) and the exe is
+    gone -- a mod uninstall or an antivirus took it. Never for an unset or
+    unrelated folder, which still reads as "game files not set"."""
+    config = ConfigManager(config_file=str(tmp_path / "c.json"))
+    config.game_dir = ""
+    assert not config.game_exe_missing()
+
+    game = tmp_path / "game"
+    game.mkdir()
+    config.game_dir = str(game)
+    assert not config.game_exe_missing()          # no Prospect/ at all
+
+    (game / "Prospect").write_text("not a folder")
+    assert not config.game_exe_missing()          # Prospect is a file
+    (game / "Prospect").unlink()
+
+    exe = game / GAME_EXE_RELPATH
+    exe.parent.mkdir(parents=True)
+    assert config.game_exe_missing()              # the game, minus its exe
+    assert not config.has_valid_game_dir()
+
+    exe.write_bytes(b"MZ")
+    assert not config.game_exe_missing()
+    assert config.has_valid_game_dir()
+
+
+def test_game_exe_missing_ignores_cwd_when_unset(tmp_path, monkeypatch):
+    """An empty game_dir must not resolve Prospect/ against the cwd."""
+    (tmp_path / "Prospect").mkdir()
+    monkeypatch.chdir(tmp_path)
+    config = ConfigManager(config_file=str(tmp_path / "c.json"))
+    config.game_dir = ""
+    assert not config.game_exe_missing()
 
 
 def test_config_reads_prospect_og_style_file(tmp_path):
