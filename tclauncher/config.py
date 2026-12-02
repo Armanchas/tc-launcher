@@ -54,6 +54,25 @@ def default_game_dir() -> str:
     return ""
 
 
+def is_game_dir(path: str) -> bool:
+    """`path` is a game folder: it holds the game's exe."""
+    return bool(path) and os.path.isfile(os.path.join(path, GAME_EXE_RELPATH))
+
+
+def is_game_without_exe(path: str) -> bool:
+    """`path` is the game (it has Prospect/) but the exe is gone.
+
+    A mod that replaced the exe and was uninstalled by a launcher without
+    mod-originals/ (1.2.2 and older) deletes it; an antivirus can quarantine an
+    edited one. Reinstalling is the fix, so the UI says that instead of "game
+    files not set". The empty-path guard matters: os.path.join("", "Prospect")
+    is relative to the cwd.
+    """
+    return (bool(path)
+            and os.path.isdir(os.path.join(path, "Prospect"))
+            and not is_game_dir(path))
+
+
 class ConfigManager:
     def __init__(self, config_file: str = CONFIG_FILE):
         self.config_file = config_file
@@ -163,4 +182,7 @@ class ConfigManager:
         return os.path.join(self.game_dir, GAME_EXE_RELPATH)
 
     def has_valid_game_dir(self) -> bool:
-        return bool(self.game_dir) and os.path.isfile(self.game_exe())
+        return is_game_dir(self.game_dir)
+
+    def game_exe_missing(self) -> bool:
+        return is_game_without_exe(self.game_dir)

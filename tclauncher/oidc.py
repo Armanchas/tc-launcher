@@ -33,6 +33,12 @@ SCOPES = "openid profile offline_access"
 CALLBACK_PATH = "/auth_result"
 #: Seconds of clock drift allowed when checking an ID token's exp and iat.
 CLOCK_SKEW = 60
+#: (connect, read) for the token endpoint. The server spends a refresh token
+#: (or code) before it answers, so an answer given up on after the request
+#: arrived signs the player out at the next refresh ("refresh token is not
+#: valid"). Hence a patient read; a failed connect is harmless and stays short.
+#: Both must fit inside SessionKeepAlive's margin minus its interval (15 s).
+TOKEN_TIMEOUT = (REQUEST_TIMEOUT, 10)
 
 
 class Protocol(Enum):
@@ -130,7 +136,7 @@ def authorize_url(base: str, *, redirect_uri: str, state: str, challenge: str) -
 
 def _post_token(session: requests.Session, base: str, form: dict[str, str], issuer: str) -> Tokens:
     try:
-        res = session.post(_url(base, "/oidc/token"), data=form, timeout=REQUEST_TIMEOUT)
+        res = session.post(_url(base, "/oidc/token"), data=form, timeout=TOKEN_TIMEOUT)
     except requests.RequestException as e:
         raise OidcUnavailable(f"The sign-in server could not be reached: {e}") from e
     try:

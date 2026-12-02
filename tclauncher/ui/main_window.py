@@ -23,10 +23,11 @@ from ..auth import LaunchAuth, SessionCheck, SessionKeepAlive, SessionManager
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..config import LAUNCHER_USERDIR, PROTOCOL_VERSION, ConfigManager
 from ..desktop import open_path
+from ..gamefiles import check_game_files, describe
 from ..avatar import resolve_avatar, valid_steam_id
 from ..mods import ModManager
 from ..oidc import Protocol
-from ..platforms import game_log_path, steam_install_path
+from ..platforms import game_log_path, saved_paks_dir, steam_install_path
 from ..playtime import PLAYTIME_FILE, PlaySession, PlayTimeStore, format_last_played, format_play_time
 from ..presence import start_presence
 from ..runner import GAME_LOG, GameRunner, steam_preflight_issue
@@ -51,6 +52,16 @@ logger = logging.getLogger(__name__)
 SIGNIN_UNREACHABLE = "Couldn't reach the sign-in server. Try again in a moment."
 MODS_NOT_CONFIRMED = "Couldn't confirm your mods with the server. Try again in a moment."
 MODS_UNAVAILABLE = "Couldn't get the mod list from the server. Try again in a moment."
+# The game-files notice. EXE_MISSING is for a folder that is the game minus its
+# exe (config.game_exe_missing): reinstalling is the fix, not locating.
+NOTICE_NOT_SET = "Game files not set — the install folder is usually named 'Release'"
+NOTICE_EXE_MISSING = ("The game's exe is missing — a mod or your antivirus may have "
+                      "removed it. Reinstall the game files, or pick another folder.")
+LOCATE_EXE_MISSING = (
+    "That folder holds The Cycle, but "
+    "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe is missing — a mod or "
+    "your antivirus may have removed it.\n\n"
+    "Reinstall the game files, or pick another folder.")
 
 
 #: The player count refreshes this often while the game runs (5 s otherwise).
@@ -202,7 +213,7 @@ class MainWindow(QMainWindow):
         self.chip_update.hide()
         top.addWidget(self.chip_update, 0, Qt.AlignTop)
         self.chip_online = self._chip("Select a server to begin",
-                                      lambda: self.overlay.open_section("server"))
+                                      self._on_online_chip)
         icons.apply(self.chip_online, icons.DOT, TEXT_DIM, CHIP_DOT_SIZE, filled=True)
         top.addWidget(self.chip_online, 0, Qt.AlignTop)
         self.chip_mods = self._chip("Mods", lambda: self.overlay.open_section("mods"))
@@ -220,9 +231,9 @@ class MainWindow(QMainWindow):
         notice_dot = QLabel()
         notice_dot.setPixmap(icons.pixmap(icons.DOT, STATUS_COLORS["waiting"], 12, filled=True))
         notice_layout.addWidget(notice_dot)
-        notice_text = QLabel("Game files not set — the install folder is usually named 'Release'")
-        notice_text.setWordWrap(True)
-        notice_layout.addWidget(notice_text, 1)
+        self.game_notice_text = QLabel(NOTICE_NOT_SET)
+        self.game_notice_text.setWordWrap(True)
+        notice_layout.addWidget(self.game_notice_text, 1)
         self.btn_locate = QPushButton("Locate…")
         self.btn_locate.setObjectName("link")
         self.btn_locate.setCursor(Qt.PointingHandCursor)
@@ -311,6 +322,12 @@ class MainWindow(QMainWindow):
         self.overlay.open_logs_requested.connect(lambda: self._open_host_path(LAUNCHER_USERDIR))
         self.overlay.open_game_logs_requested.connect(self._open_game_logs)
         self.overlay.update_requested.connect(self._on_update_chip)
+
+    def _on_online_chip(self):
+        # Until a server is set up the chip reads "Select a server to begin",
+        # and Online has nothing to show: that click belongs in Server.
+        ready = self.config.server_discovery_addr and self.config.backend_data is not None
+        self.overlay.open_section("online" if ready else "server")
 
     def _chip(self, text: str, slot) -> QPushButton:
         chip = QPushButton(text)
@@ -421,6 +438,8 @@ class MainWindow(QMainWindow):
         game_dir_ok = self.config.has_valid_game_dir()
         self._primary_action = primary_action(state, game_dir_ok)
         self.game_notice.setVisible(not game_dir_ok)
+        self.game_notice_text.setText(
+            NOTICE_EXE_MISSING if self.config.game_exe_missing() else NOTICE_NOT_SET)
         self.account_title.setText(account_title(state, self.config.steam_name))
         addr = self.config.server_discovery_addr
         self.account_server.setText((urlparse(addr).netloc or addr) if addr else "No server selected")
@@ -697,7 +716,11 @@ class MainWindow(QMainWindow):
         previous = self.config.game_dir
         self.config.game_dir = path
         if not self.config.has_valid_game_dir():
+            exe_missing = self.config.game_exe_missing()
             self.config.game_dir = previous
+            if exe_missing:
+                QMessageBox.warning(self, "Game exe missing", LOCATE_EXE_MISSING)
+                return
             QMessageBox.warning(
                 self, "The Cycle not found",
                 "That folder does not contain The Cycle game files.\n\n"
@@ -763,6 +786,11 @@ class MainWindow(QMainWindow):
                 return "mods_unavailable", ""
             if not self.mod_manager.are_mods_installed(refresh=False):
                 return "mods", ""
+            # Paks nobody shipped, or a changed vanilla exe: refused before
+            # the mod report, so a refused install never reaches the server.
+            problems = check_game_files(self.config.game_dir, saved_paks_dir(self.config))
+            if problems:
+                return "game_files", problems
             # Only valid right after are_mods_installed() (see attestation()).
             digest = self.mod_manager.attestation()
             return self.session_manager.prepare_launch(digest), digest
@@ -779,6 +807,14 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Mods verification failed",
                                  "Failed to verify mod installations. Open Mods (top right) and "
                                  "install missing mods or reinstall corrupted mods.")
+            return
+        if result == "game_files":
+            self._set_mods_attention(False)  # the mod check passed to get here
+            self._launch_failed(None)
+            problems = digest  # this outcome carries the problems, not a digest
+            logger.warning("Play refused by the game-file check: %s",
+                           "; ".join(f"{p.kind} {p.path}" for p in problems))
+            QMessageBox.critical(self, "Game files changed", describe(problems))
             return
         if result == "mods_unavailable":
             self._launch_failed(None)

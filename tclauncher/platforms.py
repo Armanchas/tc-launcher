@@ -57,16 +57,25 @@ def diagnostic_lines(env: dict, game_exe_dir: str) -> list[str]:
 _LOG_TAIL = os.path.join("Prospect", "Saved", "Logs", "Prospect.log")
 
 
-def game_log_path(config) -> str:
-    """The game's UE log for this platform."""
+def local_appdata_dir(config) -> str:
+    """The game's %LOCALAPPDATA%: the real one on Windows, the prefix's on Linux."""
     if IS_WINDOWS:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(
+        return os.environ.get("LOCALAPPDATA") or os.path.expanduser(
             os.path.join("~", "AppData", "Local")
         )
-        return os.path.join(base, _LOG_TAIL)
     prefix = os.path.expanduser(config.wine_prefix)
-    return os.path.join(prefix, "drive_c", "users", "steamuser",
-                        "AppData", "Local", _LOG_TAIL)
+    return os.path.join(prefix, "drive_c", "users", "steamuser", "AppData", "Local")
+
+
+def game_log_path(config) -> str:
+    """The game's UE log for this platform."""
+    return os.path.join(local_appdata_dir(config), _LOG_TAIL)
+
+
+def saved_paks_dir(config) -> str:
+    """Prospect/Saved/Paks in the game's local app data: UE4 mounts any pak
+    there, and nothing legitimate puts one there."""
+    return os.path.join(local_appdata_dir(config), "Prospect", "Saved", "Paks")
 
 
 class _SocketConn:

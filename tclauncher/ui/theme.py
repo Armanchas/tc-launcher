@@ -19,6 +19,9 @@ BORDER = "#333a44"
 TEXT = "#e7eaee"
 TEXT_DIM = "#98a0ab"
 
+#: The Online section's chevron; MatchCard sizes the names line to match.
+EXPAND_BUTTON_PX = 16
+
 OK = "#37c46b"
 WARN = "#f1c40f"
 BAD = "#e5533c"
@@ -70,6 +73,7 @@ QLabel#subtitle {{
     text-transform: uppercase;
 }}
 QLabel#dim {{ color: {TEXT_DIM}; }}
+QLabel#ongoing {{ color: {OK}; font-weight: 600; margin-right: 6px; }}
 QLabel#sectionLabel {{ color: {TEXT_DIM}; font-size: 11px; letter-spacing: 1px; }}
 
 /* Default (secondary) buttons */
@@ -249,6 +253,14 @@ QPushButton#closeButton {{
     min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0;
 }}
 QPushButton#closeButton:hover {{ background-color: {BORDER}; }}
+/* The match card's chevron: no taller than the names line beside it, and
+   radius exactly half the height (Qt drops a larger one). */
+QPushButton#expandButton {{
+    background-color: transparent; border: none; border-radius: 8px;
+    min-width: {EXPAND_BUTTON_PX}px; max-width: {EXPAND_BUTTON_PX}px;
+    min-height: {EXPAND_BUTTON_PX}px; max-height: {EXPAND_BUTTON_PX}px; padding: 0;
+}}
+QPushButton#expandButton:hover {{ background-color: {BORDER}; }}
 
 /* Mod manager rows */
 QLabel#dialogTitle {{ font-size: 16px; font-weight: 700; }}

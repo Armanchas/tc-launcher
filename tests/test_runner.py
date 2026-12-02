@@ -645,3 +645,59 @@ def test_createprefix_is_not_wrapped(config, monkeypatch, tmp_path):
     assert done.wait(5)
     assert calls[0] == [config.umu_path, "createprefix"]
     assert calls[1][0] == "gamescope"
+
+
+# --- the mod's xinput1_3.dll (tc_update's controller support) ---
+#
+# Proton loads its own builtin xinput1_3 even when the game folder has one,
+# so a mod's replacement only runs with a native override. The vanilla DLL
+# keeps Wine's builtin: Microsoft's needs a Windows controller driver.
+
+XINPUT = "Prospect/Binaries/Win64/xinput1_3.dll"
+
+
+def _mod_installs(config, *files):
+    import json
+    record = {"antykoko/tc_update": {"id": "antykoko/tc_update", "version": "1.5.0",
+                                     "files": list(files)}}
+    with open(os.path.join(config.game_dir, "mods.json"), "w") as f:
+        json.dump(record, f)
+
+
+def test_vanilla_xinput_keeps_wines_builtin(config, monkeypatch):
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    _mod_installs(config, "Prospect/Content/Paks/ProspectPak_P.pak")
+    _, env = GameRunner(config).build_command()
+    assert "WINEDLLOVERRIDES" not in env
+
+
+def test_a_mods_xinput_is_loaded_native(config, monkeypatch):
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    _mod_installs(config, "Prospect/Content/Paks/ProspectPak_P.pak", XINPUT)
+    _, env = GameRunner(config).build_command()
+    assert env["WINEDLLOVERRIDES"] == "xinput1_3=n,b"
+
+
+def test_the_override_joins_the_players_own(config, monkeypatch):
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    config.env_vars = {"WINEDLLOVERRIDES": "d3d11=n"}
+    _mod_installs(config, XINPUT)
+    _, env = GameRunner(config).build_command()
+    assert env["WINEDLLOVERRIDES"] == "d3d11=n;xinput1_3=n,b"
+
+
+@pytest.mark.parametrize("theirs", ["xinput1_3=b", "XInput1_3.dll=d", "dinput8,xinput1_3=n"])
+def test_the_players_own_xinput_setting_wins(config, monkeypatch, theirs):
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    config.env_vars = {"WINEDLLOVERRIDES": theirs}
+    _mod_installs(config, XINPUT)
+    _, env = GameRunner(config).build_command()
+    assert env["WINEDLLOVERRIDES"] == theirs
+
+
+def test_an_unreadable_mod_record_changes_nothing(config, monkeypatch):
+    monkeypatch.delenv("WINEDLLOVERRIDES", raising=False)
+    with open(os.path.join(config.game_dir, "mods.json"), "w") as f:
+        f.write("{not json")
+    _, env = GameRunner(config).build_command()
+    assert "WINEDLLOVERRIDES" not in env

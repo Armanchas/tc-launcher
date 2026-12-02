@@ -4,14 +4,76 @@ run_worker call is recorded instead of run."""
 
 import importlib.util
 import json
+import os
 import time
 
 import pytest
 
 from tclauncher.config import GAME_EXE_RELPATH, ConfigManager
 from tclauncher.oidc import Protocol
-from tclauncher.ui import main_window
+from tclauncher.ui import main_window, settings_sections
 from tclauncher.ui.main_window import MainWindow, account_title
+
+
+def test_notice_says_exe_missing(window):
+    """The folder is the game but the exe is gone (a mod uninstall on 1.2.2
+    deleted it): say so, not "game files not set"."""
+    win = window()
+    os.remove(win.config.game_exe())
+    win._refresh_account_ui()
+    assert win.game_notice.isVisible()
+    assert win.game_notice_text.text() == main_window.NOTICE_EXE_MISSING
+
+
+def test_notice_says_not_set_for_an_unrelated_folder(window, tmp_path):
+    win = window()
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    win.config.game_dir = str(other)
+    win._refresh_account_ui()
+    assert win.game_notice.isVisible()
+    assert win.game_notice_text.text() == main_window.NOTICE_NOT_SET
+
+
+def test_notice_hidden_and_text_back_once_the_exe_returns(window):
+    win = window()
+    exe = win.config.game_exe()
+    data = open(exe, "rb").read()
+    os.remove(exe)
+    win._refresh_account_ui()
+    with open(exe, "wb") as f:
+        f.write(data)
+    win._refresh_account_ui()
+    assert not win.game_notice.isVisible()
+
+
+def test_locate_refusal_names_the_missing_exe(window, tmp_path, monkeypatch):
+    win = window()
+    picked = tmp_path / "other-install"
+    (picked / "Prospect").mkdir(parents=True)
+    monkeypatch.setattr(main_window.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(picked))
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning",
+                        lambda parent, title, text: shown.append((title, text)))
+    before = win.config.game_dir
+    win.locate_game_files()
+    assert win.config.game_dir == before
+    assert shown and shown[0][0] == "Game exe missing"
+    assert "Reinstall the game files" in shown[0][1]
+
+
+def test_locate_refusal_for_an_unrelated_folder_is_unchanged(window, tmp_path, monkeypatch):
+    win = window()
+    picked = tmp_path / "photos"
+    picked.mkdir()
+    monkeypatch.setattr(main_window.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(picked))
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning",
+                        lambda parent, title, text: shown.append((title, text)))
+    win.locate_game_files()
+    assert shown and shown[0][0] == "The Cycle not found"
 
 
 def test_account_title():
@@ -298,3 +360,78 @@ def test_game_logs_before_the_first_run_explains_itself(window, monkeypatch, tmp
     win.overlay.about.game_logs_button.click()
     assert opened == []
     assert len(told) == 1
+
+
+def test_online_chip_opens_online_section(window, monkeypatch):
+    fetched = []
+    monkeypatch.setattr(settings_sections, "run_worker", lambda fn, *a, **k: fetched.append(fn))
+    win = window()
+    win.config.server_discovery_addr = "http://server"
+    win.config.backend_data = {"backend_api": "http://server"}
+    win.chip_online.click()
+    assert win.overlay.current_section() == "online"
+    assert len(fetched) == 1  # through the patched worker: no real request
+
+
+def test_online_chip_without_a_server_opens_server(window):
+    win = window()
+    win.config.server_discovery_addr = None
+    win.config.backend_data = None
+    win.chip_online.click()
+    assert win.overlay.current_section() == "server"
+
+
+def test_unknown_paks_refuse_play_with_the_list(window, monkeypatch):
+    from tclauncher.gamefiles import GameFileProblem, describe
+    win = window()
+    shown, launched = [], []
+    monkeypatch.setattr(main_window.QMessageBox, "critical",
+                        lambda parent, title, text: shown.append((title, text)))
+    monkeypatch.setattr(win.runner, "launch", lambda **k: launched.append(k))
+    problems = [GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]
+    win._on_preflight_done(("game_files", problems))
+    assert shown == [("Game files changed", describe(problems))]
+    assert launched == []
+
+
+def test_a_game_file_refusal_is_logged(window, monkeypatch, caplog):
+    """Testers send launcher.log, not screenshots: the refusal must be in it."""
+    import logging
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    monkeypatch.setattr(main_window.QMessageBox, "critical", lambda *a: None)
+    with caplog.at_level(logging.WARNING, logger="tclauncher.ui.main_window"):
+        win._on_preflight_done(("game_files", [
+            GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]))
+    assert "Prospect/Content/Paks/melee_P.pak" in caplog.text
+
+
+def test_a_game_file_refusal_clears_a_stale_mods_warning(window, monkeypatch):
+    """The mod check passed to get here: a warning on the Mods chip from an
+    earlier failure would point at the wrong problem."""
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    attention = []
+    monkeypatch.setattr(win, "_set_mods_attention", attention.append)
+    monkeypatch.setattr(main_window.QMessageBox, "critical", lambda *a: None)
+    win._on_preflight_done(("game_files", [GameFileProblem("unknown", "x.pak")]))
+    assert attention == [False]
+
+
+def test_preflight_checks_game_files_before_the_mod_report(window, monkeypatch):
+    from tclauncher.gamefiles import GameFileProblem
+    win = window()
+    problems = [GameFileProblem("unknown", "Prospect/Content/Paks/melee_P.pak")]
+    checked, reported = [], []
+    monkeypatch.setattr(main_window, "steam_preflight_issue", lambda *a: None)
+    monkeypatch.setattr(win.mod_manager, "load_mods", lambda: True)
+    monkeypatch.setattr(win.mod_manager, "are_mods_installed", lambda refresh: True)
+    monkeypatch.setattr(main_window, "check_game_files",
+                        lambda game_dir, saved: checked.append((game_dir, saved)) or problems)
+    monkeypatch.setattr(win.session_manager, "prepare_launch", reported.append)
+    win.worker_calls.clear()
+    win._start_play()
+    preflight = win.worker_calls[-1][0]
+    assert preflight() == ("game_files", problems)
+    assert checked == [(win.config.game_dir, main_window.saved_paks_dir(win.config))]
+    assert reported == []

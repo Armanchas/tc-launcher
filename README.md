@@ -132,6 +132,10 @@ and Log out.
 - **Game:** game folder, launch flags (e.g. `-log`), environment variables, and
   **Show game status on Discord** (on by default)
 - **Mods:** each mod's status, with Install / Update / Reinstall
+- **Online:** who is online right now and the 10 latest matches, with how long
+  ago each started. A match under 20 minutes old that has not finished reads
+  "Ongoing". Clicking the players-online chip at the top right opens it.
+  It refreshes every minute while open, or with the refresh button.
 - **Server:** the community server's discovery URL
 - **About:** version and update, links to GitHub, Discord and the website, and
   buttons for the **Launcher logs** and **Game logs** folders
@@ -168,10 +172,11 @@ so it shows a plain icon and "Signed in".
 
 ## Discord Rich Presence
 
-While you play, the launcher shows your status on Discord: In Station, In Match
-with the map, Deathmatch, your squad size, and a match timer. It reads this from
-the game's own log and never publishes a server address or anyone else's
-identity. Turn it off in Settings. If Discord is not running, nothing happens.
+While you play, the launcher shows your status on Discord: In Station, the
+pre-match lobby, In Match with the map, Deathmatch, your squad size, and a
+match timer. It reads this from the game's own log and never publishes a
+server address or anyone else's identity. Turn it off in Settings. If Discord
+is not running, nothing happens.
 
 ## Files and logs
 
@@ -228,6 +233,37 @@ is kept; wait a moment and press Play again.
 
 Read `~/.tclauncher/game.log` and look for `Client API initialized 1`, which
 means Steam was fine, versus `conditions not met`, which means it was not.
+
+**"Game files changed" when pressing Play**
+
+The launcher won't start the game while the game's pak folders hold a pak it
+doesn't know (one that is neither part of the game nor installed by a mod), or
+while a game file is changed or missing. The dialog lists each file. Remove the
+unknown ones; for a changed or missing game file, restore it from your copy of
+the game. Paks under `Prospect/Saved/Paks` in your local app data are always
+listed: nothing legitimate goes there. A `Couldn't read:` line means the
+launcher was not allowed to open that file or folder; check its permissions,
+or whether another program (an antivirus scan) has it open, then try again.
+
+**"The game's exe is missing" (the launcher asks for the game files again)**
+
+The folder you picked is the game, but `Prospect-Win64-Shipping.exe` is gone
+from `Prospect/Binaries/Win64`. On launcher 1.2.2 and older this happens when a
+mod that brings its own exe is removed, for example after switching to a
+server that does not offer it; an antivirus can also remove an edited exe.
+Reinstall the game files (or copy the exe back from another copy of the game),
+then press Play. Newer launchers keep the original exe when a mod replaces it
+and put it back when the mod is removed.
+
+**A controller does nothing, or acts twice**
+
+Turn off Steam Input for the game. It runs as Spacewar (app 480), so in Steam
+find Spacewar's controller settings and disable Steam Input there, then
+restart the game. On Linux, when the game's mod brings its own controller
+support, the launcher loads it in place of Proton's built-in one by itself;
+the `WINEDLLOVERRIDES` line in the diagnostics block shows `xinput1_3=n,b`.
+If you set `WINEDLLOVERRIDES` yourself and it names `xinput1_3`, your setting
+is used instead.
 
 **Nothing happens on the first Play (Linux)**
 

@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+
+# Game binaries dropped in for inspection
+/*.exe
+/*.dll
