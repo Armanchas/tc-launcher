@@ -195,11 +195,116 @@ def test_env_vars_save_as_edited(make, config):
     assert _saved(config).env_vars == {}
 
 
+def _game_folder(root, with_exe=True):
+    """A folder that is the game; without the exe it is the game minus its exe."""
+    exe = root / GAME_EXE_RELPATH
+    exe.parent.mkdir(parents=True)
+    if with_exe:
+        exe.write_bytes(b"MZ")
+    return str(root)
+
+
+def _type(edit, text):
+    """What typing does: new text, marked as edited by the user."""
+    edit.setText(text)
+    edit.setModified(True)
+    edit.editingFinished.emit()
+
+
 def test_game_folder_saves_on_commit(make, config, tmp_path):
     overlay = make()
-    overlay.game.game_dir_edit.setText(str(tmp_path / "elsewhere"))
-    overlay.game.game_dir_edit.editingFinished.emit()
-    assert _saved(config).game_dir == str(tmp_path / "elsewhere")
+    target = _game_folder(tmp_path / "elsewhere")
+    _type(overlay.game.game_dir_edit, target)
+    assert _saved(config).game_dir == target
+    assert overlay.game.game_dir_error.isHidden()
+
+
+def test_game_folder_without_the_game_is_refused_inline(make, config, tmp_path):
+    overlay = make()
+    overlay.open_section("game")
+    before = config.game_dir
+    (tmp_path / "photos").mkdir()
+    _type(overlay.game.game_dir_edit, str(tmp_path / "photos"))
+    assert _saved(config).game_dir == before
+    assert not overlay.game.game_dir_error.isHidden()
+    assert "Not saved" in overlay.game.game_dir_error.text()
+    overlay.close()  # closing reverts the field and drops the error
+    assert overlay.game.game_dir_edit.text() == before
+    assert overlay.game.game_dir_error.isHidden()
+    assert _saved(config).game_dir == before
+
+
+def test_game_folder_missing_its_exe_says_so(make, config, tmp_path):
+    overlay = make()
+    before = config.game_dir
+    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "broken", with_exe=False))
+    assert _saved(config).game_dir == before
+    assert "exe is missing" in overlay.game.game_dir_error.text()
+
+
+def test_game_folder_parent_of_release_is_refused(make, config, tmp_path):
+    """The case that bit the maintainer: 'The Cycle Release' instead of its
+    'Release' folder. Browse and typing used to save it unchecked."""
+    overlay = make()
+    release = _game_folder(tmp_path / "The Cycle Release" / "Release")
+    before = config.game_dir
+    _type(overlay.game.game_dir_edit, str(tmp_path / "The Cycle Release"))
+    assert _saved(config).game_dir == before
+    _type(overlay.game.game_dir_edit, release)
+    assert _saved(config).game_dir == release
+
+
+def test_clearing_the_game_folder_is_saved(make, config):
+    overlay = make()
+    _type(overlay.game.game_dir_edit, "")
+    assert _saved(config).game_dir == ""
+
+
+def test_browse_saves_a_game_folder(make, config, tmp_path, monkeypatch):
+    overlay = make()
+    target = _game_folder(tmp_path / "picked")
+    monkeypatch.setattr(settings_sections.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: target)
+    overlay.game.game_dir_browse.click()
+    assert _saved(config).game_dir == target
+
+
+def test_browse_refuses_a_folder_without_the_game(make, config, tmp_path, monkeypatch):
+    overlay = make()
+    before = config.game_dir
+    (tmp_path / "nope").mkdir()
+    monkeypatch.setattr(settings_sections.QFileDialog, "getExistingDirectory",
+                        lambda *a, **k: str(tmp_path / "nope"))
+    overlay.game.game_dir_browse.click()
+    assert _saved(config).game_dir == before
+    assert not overlay.game.game_dir_error.isHidden()
+
+
+def test_closing_settings_never_writes_back_a_stale_game_folder(make, config, tmp_path):
+    """The field was filled once at startup. The main window's Locate... then
+    changed the folder, and closing settings wrote the field's old text back
+    (2026-12-02: "Game files not set" right after toggling MangoHud)."""
+    overlay = make()
+    located = _game_folder(tmp_path / "located")
+    config.game_dir = located           # what locate_game_files() does
+    config.save()
+    overlay.open_section("game")
+    assert overlay.game.game_dir_edit.text() == located  # reloaded on show
+    overlay.close()
+    assert _saved(config).game_dir == located
+
+
+def test_closing_another_section_never_writes_back_a_stale_game_folder(make, config, tmp_path):
+    """Same, when the Game section is never shown: the overlay commits every
+    section on close, so the untouched field must not count as an edit."""
+    overlay = make()
+    located = _game_folder(tmp_path / "located")
+    config.game_dir = located
+    config.save()
+    overlay.open_section("about")
+    overlay.close()
+    assert _saved(config).game_dir == located
+    assert config.game_dir == located
 
 
 def _locked_widgets(overlay):
@@ -398,7 +503,7 @@ def test_esc_commits_typed_launch_flags(make, config):
 def test_esc_commits_typed_game_folder(make, config, tmp_path):
     overlay = make()
     overlay.open_section("game")
-    target = str(tmp_path / "other")
+    target = _game_folder(tmp_path / "other")
     _type_then_esc(overlay, overlay.game.game_dir_edit, target)
     assert _saved(config).game_dir == target
 

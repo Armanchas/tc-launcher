@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..community import (NAMES_SHOWN, MatchRow, count_label, is_ongoing, player_line,
                          relative_time, summarize_all)
-from ..config import ConfigManager
+from ..config import ConfigManager, is_game_dir, is_game_without_exe
 from ..desktop import open_url
 from ..mods import Mod, ModManager, ModStatus
 from ..platforms import IS_WINDOWS
@@ -48,6 +48,13 @@ from . import icons
 from .theme import ACCENT, EXPAND_BUTTON_PX, OK, TEXT, TEXT_DIM, WARN
 from .widgets import Switch
 from .workers import run_worker
+
+# The Game folder field's inline errors; the folder is not saved.
+GAME_DIR_NOT_GAME = ("That folder doesn't contain the game. Pick the folder usually "
+                     "named 'Release', the one holding Prospect/. Not saved.")
+GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing — a mod or "
+                        "your antivirus may have removed it. Reinstall the game files. "
+                        "Not saved.")
 
 LOCK_NOTE = "Close the game to change this"
 DISCORD_INVITE = "https://discord.gg/8hNgwXc9m2"
@@ -138,6 +145,7 @@ def _browse_row(owner: QWidget, edit: QLineEdit, directory: bool, on_pick):
             path, _ = QFileDialog.getOpenFileName(owner, "Select file", edit.text())
         if path:
             edit.setText(path)
+            edit.setModified(True)  # setText clears it; a pick is an edit
             on_pick()
 
     button.clicked.connect(browse)
@@ -154,7 +162,8 @@ class GameSection(Section):
         self.game_dir_edit.setPlaceholderText("The folder usually named 'Release'")
         self.game_dir_edit.editingFinished.connect(self._commit_game_dir)
         row, self.game_dir_browse = _browse_row(self, self.game_dir_edit, True, self._commit_game_dir)
-        self.field("Game folder", row)
+        self.game_dir_error = _error_label()
+        self.field("Game folder", row, self.game_dir_error)
 
         self.args_edit = QLineEdit(shlex.join(config.run_args))
         self.args_edit.setPlaceholderText("Extra game command-line flags, e.g. -log")
@@ -189,8 +198,28 @@ class GameSection(Section):
         self._lockables = [self.game_dir_edit, self.game_dir_browse]
         self.finish()
 
+    def showEvent(self, event):
+        # The main window's Locate... changes the folder behind this field's
+        # back; show what the config holds now, not what it held at startup.
+        super().showEvent(event)
+        if not self.game_dir_edit.isModified():
+            self.game_dir_edit.setText(self.config.game_dir)
+
     def _commit_game_dir(self):
+        # Only text the player edited is saved. The overlay commits every
+        # section on close, and an untouched field may hold a folder from
+        # before a Locate...: writing it back reverted a good folder to a stale
+        # one (2026-12-02, "Game files not set" after toggling MangoHud).
+        if not self.game_dir_edit.isModified():
+            return
         value = self.game_dir_edit.text().strip()
+        if value and not is_game_dir(value):
+            self.game_dir_error.setText(
+                GAME_DIR_EXE_MISSING if is_game_without_exe(value) else GAME_DIR_NOT_GAME)
+            self.game_dir_error.show()
+            return
+        self.game_dir_error.hide()
+        self.game_dir_edit.setModified(False)
         if value != self.config.game_dir:
             self.config.game_dir = value
             self.config.save()
@@ -250,6 +279,9 @@ class GameSection(Section):
         if not self.args_error.isHidden():
             self.args_edit.setText(shlex.join(self.config.run_args))
             self.args_error.hide()
+        if not self.game_dir_error.isHidden():
+            self.game_dir_edit.setText(self.config.game_dir)  # clears isModified
+            self.game_dir_error.hide()
 
 
 class ProtonSection(Section):
