@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..community import (NAMES_SHOWN, MatchRow, count_label, is_ongoing, player_line,
                          relative_time, summarize_all)
-from ..config import ConfigManager, is_game_dir, is_game_without_exe
+from ..config import DISCORD_INVITE, ConfigManager, is_game_dir, is_game_without_exe
 from ..desktop import open_url
 from ..mods import Mod, ModManager, ModStatus
 from ..platforms import IS_WINDOWS
@@ -57,7 +57,6 @@ GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing —
                         "Not saved.")
 
 LOCK_NOTE = "Close the game to change this"
-DISCORD_INVITE = "https://discord.gg/8hNgwXc9m2"
 GITHUB_URL = f"https://github.com/{DEFAULT_REPO}"
 WEBSITE_URL = "https://tc-stormrunners.xyz/"
 

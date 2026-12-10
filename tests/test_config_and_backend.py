@@ -316,3 +316,33 @@ def test_recent_matches_429_is_none(tmp_path, monkeypatch):
     client, _ = _online_client(tmp_path, monkeypatch, _FakeResponse(429))
     assert client.recent_matches() is None
     assert client.players_online() is None
+
+
+def test_download_config_keys_roundtrip(tmp_path):
+    path = str(tmp_path / "config.json")
+    config = ConfigManager(config_file=path)
+    config.game_manifest_url = "https://x.example/m.json"
+    config.discord_welcome_shown = True
+    config.save()
+    loaded = ConfigManager(config_file=path)
+    loaded.load()
+    assert loaded.game_manifest_url == "https://x.example/m.json"
+    assert loaded.discord_welcome_shown is True
+    assert loaded.manifest_url() == "https://x.example/m.json"
+
+
+def test_manifest_url_falls_back_to_the_constant(tmp_path):
+    from tclauncher.config import GAME_MANIFEST_URL
+    config = ConfigManager(config_file=str(tmp_path / "c.json"))
+    assert config.game_manifest_url == ""
+    assert config.discord_welcome_shown is False
+    assert config.manifest_url() == GAME_MANIFEST_URL
+
+
+def test_both_build_scripts_bundle_zstandard():
+    """PyInstaller cannot see zstandard's C backend; a build without the hidden
+    import would only fail at the first download."""
+    import pathlib
+    scripts = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+    for name in ("build-appimage.sh", "build-windows.ps1"):
+        assert "zstandard.backend_c" in (scripts / name).read_text(encoding="utf-8"), name

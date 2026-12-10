@@ -67,6 +67,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue dist\launcher.exe
     --onefile `
     --noconsole `
     --noupx `
+    --hidden-import zstandard.backend_c `
     --name launcher `
     --icon "$root\icon.ico" `
     --add-data "$root\scripts\update-helper.bat;." `

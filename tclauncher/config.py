@@ -27,6 +27,12 @@ GAME_EXE_RELPATH = os.path.join("Prospect", "Binaries", "Win64", "Prospect-Win64
 # presence without configuration.
 DEFAULT_DISCORD_CLIENT_ID = "1542185056418660362"
 
+# Game download (R2 bucket behind the maintainer's domain).
+GAME_MANIFEST_URL = "https://dl.tc-stormrunners.xyz/game/manifest.json"
+DOWNLOAD_STAGING_DIR = ".tcdownload"
+INSTALL_MARKER = "installing"
+DISCORD_INVITE = "https://discord.gg/8hNgwXc9m2"
+
 
 def default_game_dir() -> str:
     """The launcher's own folder, if the game lives there.
@@ -101,6 +107,11 @@ class ConfigManager:
         self.gamescope_args: str = ""   # raw text as typed; split at launch
         self.discord_presence: bool = True
         self.discord_client_id: str = DEFAULT_DISCORD_CLIENT_ID
+        self.game_manifest_url: str = ""
+        self.discord_welcome_shown: bool = False
+
+    def manifest_url(self) -> str:
+        return self.game_manifest_url or GAME_MANIFEST_URL
 
     def load(self):
         if os.path.exists(self.config_file):
@@ -129,6 +140,8 @@ class ConfigManager:
             self.use_gamescope = data.get("use_gamescope", False)
             self.gamescope_args = data.get("gamescope_args", "")
             self.discord_presence = data.get("discord_presence", True)
+            self.game_manifest_url = data.get("game_manifest_url", "")
+            self.discord_welcome_shown = bool(data.get("discord_welcome_shown", False))
             # An empty stored value means "unset", not "disabled" -- existing
             # Linux configs already carry this key, often blank.
             self.discord_client_id = (
@@ -165,6 +178,8 @@ class ConfigManager:
             "gamescope_args": self.gamescope_args,
             "discord_presence": self.discord_presence,
             "discord_client_id": self.discord_client_id,
+            "game_manifest_url": self.game_manifest_url,
+            "discord_welcome_shown": self.discord_welcome_shown,
         }
         # Write-then-rename so a crash mid-write can't corrupt the config.
         tmp_path = self.config_file + ".tmp"
