@@ -60,9 +60,18 @@ def default_game_dir() -> str:
     return ""
 
 
+def is_partial_install(path: str) -> bool:
+    """A launcher download into `path` started and has not finished."""
+    return bool(path) and os.path.isfile(
+        os.path.join(path, DOWNLOAD_STAGING_DIR, INSTALL_MARKER))
+
+
 def is_game_dir(path: str) -> bool:
-    """`path` is a game folder: it holds the game's exe."""
-    return bool(path) and os.path.isfile(os.path.join(path, GAME_EXE_RELPATH))
+    """`path` is a game folder: it holds the game's exe and is not a
+    half-finished download (the exe may be there while paks are missing)."""
+    return (bool(path)
+            and os.path.isfile(os.path.join(path, GAME_EXE_RELPATH))
+            and not is_partial_install(path))
 
 
 def is_game_without_exe(path: str) -> bool:

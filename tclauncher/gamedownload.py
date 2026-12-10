@@ -6,15 +6,25 @@ written under the game folder -- so `parse_manifest` is strict.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import threading
 from dataclasses import dataclass
+from typing import Callable
 from urllib.parse import quote, urljoin
 
 import requests
 
+import xxhash
+
+from . import mods
 from .backend import USER_AGENT
+from .config import is_game_dir, is_partial_install
 
 MANIFEST_FORMAT = 1
+CONCURRENCY = 4
+HASH_CHUNK = 4 * 1024 * 1024
 _HASH_RE = re.compile(r"[0-9a-f]{32}")
 
 
@@ -108,3 +118,131 @@ def fetch_manifest(url: str, session: requests.Session | None = None) -> Manifes
     except ValueError as e:
         raise ManifestError("manifest is not JSON") from e
     return parse_manifest(data, url)
+
+
+class Cancelled(Exception):
+    """The user cancelled a check or download."""
+
+
+@dataclass(frozen=True)
+class FileJob:
+    entry: FileEntry
+    dest: str  # absolute target path
+
+
+@dataclass(frozen=True)
+class Progress:
+    phase: str  # "checking" (bytes hashed) or "downloading" (compressed bytes)
+    done: int
+    total: int
+    bytes_per_sec: float = 0.0
+
+
+def _target(game_dir: str, entry: FileEntry, mod_paths: set[str]) -> str:
+    parts = entry.path.split("/")
+    if entry.path.lower() in mod_paths:
+        return os.path.join(game_dir, mods.ORIGINALS_DIR, *parts)
+    return os.path.join(game_dir, *parts)
+
+
+def target_path(game_dir: str, entry: FileEntry) -> str:
+    """Where `entry` belongs: the game path, or the kept original when an
+    installed mod owns that path (the mod check verifies the live file)."""
+    return _target(game_dir, entry, mods.mod_file_paths(game_dir))
+
+
+def plan_install(manifest: Manifest, game_dir: str) -> list[FileJob]:
+    """Jobs for targets that are missing or of the wrong size (no hashing)."""
+    mod_paths = mods.mod_file_paths(game_dir)
+    jobs = []
+    for e in manifest.files:
+        dest = _target(game_dir, e, mod_paths)
+        try:
+            ok = os.path.getsize(dest) == e.size
+        except OSError:
+            ok = False
+        if not ok:
+            jobs.append(FileJob(e, dest))
+    return jobs
+
+
+def _hash_matches(path: str, entry: FileEntry, tick: Callable[[int], None]) -> bool:
+    h = xxhash.xxh128()
+    with open(path, "rb") as f:
+        while chunk := f.read(HASH_CHUNK):
+            h.update(chunk)
+            tick(len(chunk))
+    return h.hexdigest() == entry.xxh128
+
+
+def plan_repair(manifest: Manifest, game_dir: str,
+                on_progress: Callable[[Progress], None] | None = None,
+                cancel: threading.Event | None = None) -> list[FileJob]:
+    """Hash every existing target; jobs for missing, wrong-size or wrong-hash
+    files. Files not in the manifest are never looked at."""
+    mod_paths = mods.mod_file_paths(game_dir)
+    total = manifest.total_size
+    done = 0
+
+    def check_cancel() -> None:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+
+    def tick(n: int) -> None:
+        nonlocal done
+        done += n
+        if on_progress:
+            on_progress(Progress("checking", done, total))
+        check_cancel()
+
+    jobs = []
+    expected = 0
+    for e in manifest.files:
+        check_cancel()
+        expected += e.size
+        dest = _target(game_dir, e, mod_paths)
+        try:
+            ok = os.path.getsize(dest) == e.size
+            if ok:
+                ok = _hash_matches(dest, e, tick)
+        except OSError:
+            ok = False
+        if not ok:
+            jobs.append(FileJob(e, dest))
+        if done < expected:  # skipped or unreadable: count it so progress ends at 100%
+            done = expected
+            if on_progress:
+                on_progress(Progress("checking", done, total))
+    return jobs
+
+
+def free_space_needed(jobs: list[FileJob], concurrency: int = CONCURRENCY) -> int:
+    """Final sizes plus the compressed files in flight at once."""
+    sizes = sorted((j.entry.zsize for j in jobs), reverse=True)
+    return sum(j.entry.size for j in jobs) + sum(sizes[:concurrency])
+
+
+def free_space_shortfall(game_dir: str, jobs: list[FileJob]) -> int:
+    """Bytes missing for `jobs` (0 when there is enough room), measured on the
+    nearest existing ancestor of `game_dir`."""
+    probe = os.path.abspath(game_dir)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return max(0, free_space_needed(jobs) - shutil.disk_usage(probe).free)
+
+
+def resolve_install_dir(path: str) -> str:
+    """The folder to install into: `path` itself when it is new, empty or already
+    ours, else a `The Cycle` subfolder so a download never mixes into other files."""
+    if not os.path.exists(path):
+        return path
+    try:
+        empty = os.path.isdir(path) and not os.listdir(path)
+    except OSError:
+        empty = False
+    if empty or is_partial_install(path) or is_game_dir(path):
+        return path
+    return os.path.join(path, "The Cycle")
