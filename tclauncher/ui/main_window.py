@@ -209,6 +209,7 @@ class MainWindow(QMainWindow):
         self._download_line_state = ""
         self._notice_checked = False
         self._mod_pass_running = False
+        self._mods_retried = False  # the one automatic Play after a mod pass
         self._updating = False
         self.download = None
         self._use_download_controller(DownloadController(self))
@@ -851,6 +852,7 @@ class MainWindow(QMainWindow):
         elif action == "download":
             self.start_download()
         else:
+            self._mods_retried = False  # the player's own click
             self._start_play()
 
     # --- game download ---
@@ -1149,15 +1151,41 @@ class MainWindow(QMainWindow):
         run_worker(preflight, on_finished=self._on_preflight_done,
                    on_failed=lambda e: self._launch_failed(str(e)))
 
+    def _mods_failed_box(self):
+        QMessageBox.critical(self, "Mods verification failed",
+                             "Failed to verify mod installations. Open Mods (top right) and "
+                             "install missing mods or reinstall corrupted mods.")
+
+    def _on_mods_offer_done(self, passed: ModPassResult):
+        if not passed.ok:
+            self._launch_failed(None)  # releases the pass's status hold
+            self._mods_failed_box()
+            return
+        # The full preflight again (fresh list, game files, attestation), once.
+        self._mods_retried = True
+        self._start_play()
+
     def _on_preflight_done(self, outcome: tuple):
         result, digest = outcome
         self._status_hold = False
+        if result != "mods":
+            self._mods_retried = False
         if result == "mods":
             self._set_mods_attention(True)
             self._launch_failed(None)
-            QMessageBox.critical(self, "Mods verification failed",
-                                 "Failed to verify mod installations. Open Mods (top right) and "
-                                 "install missing mods or reinstall corrupted mods.")
+            pending = [] if self._mods_retried or self._busy_installing() \
+                else self.mod_manager.pending_mods(refresh=False)
+            if not pending:
+                self._mods_failed_box()
+                return
+            names = "\n".join(m.remote.get("name", "") for m in pending)
+            answer = QMessageBox.question(
+                self, "Mods need installing",
+                "These mods need installing or updating before you can play:\n\n"
+                f"{names}\n\nInstall them now?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if answer == QMessageBox.Yes:
+                self._run_mod_pass(self._on_mods_offer_done)
             return
         if result == "game_files":
             self._set_mods_attention(False)  # the mod check passed to get here

@@ -1213,3 +1213,95 @@ def test_exe_still_missing_after_a_good_pass_points_at_repair(window, monkeypatc
     _exe_missing_repair(win, fake, passes, ModPassResult(ok=True))
     assert win.status_line.text() == "The game's exe is still missing — use Repair game to try again"
     assert win._download_line_state == "waiting"
+
+
+# --- Play offers to install missing mods ---
+
+def _offer(win, monkeypatch, answer, names=("TC Update", "Maps")):
+    from types import SimpleNamespace
+    pending = [SimpleNamespace(remote={"name": n}) for n in names]
+    monkeypatch.setattr(win.mod_manager, "pending_mods", lambda refresh=True: pending)
+    asked, shown, plays = [], [], []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda *a: asked.append(a) or answer)
+    monkeypatch.setattr(main_window.QMessageBox, "critical",
+                        lambda parent, title, text: shown.append((title, text)))
+    monkeypatch.setattr(win, "_start_play", lambda: plays.append(1))
+    passes = _record_pass(win, monkeypatch)
+    return asked, shown, plays, passes
+
+
+def test_mods_outcome_asks_then_installs_then_plays_again_once(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes)
+    win._on_preflight_done(("mods", ""))
+    assert len(asked) == 1 and asked[0][1] == "Mods need installing"
+    assert asked[0][2] == ("These mods need installing or updating before you can play:"
+                           "\n\nTC Update\nMaps\n\nInstall them now?")
+    assert asked[0][4] == main_window.QMessageBox.Yes
+    assert len(passes) == 1 and plays == []
+    passes[0](ModPassResult(ok=True, installed=("TC Update",)))
+    assert plays == [1]
+    # The retry's own preflight still says "mods": critical box, no loop.
+    win._on_preflight_done(("mods", ""))
+    assert len(asked) == 1 and len(passes) == 1 and plays == [1]
+    assert [t for t, _ in shown] == ["Mods verification failed"]
+
+
+def test_a_later_play_gets_the_offer_again(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes)
+    win._on_preflight_done(("mods", ""))
+    passes[0](ModPassResult(ok=True))
+    win._on_preflight_done(("game_files", []))  # retry finished otherwise
+    monkeypatch.setattr(main_window.QMessageBox, "critical", lambda *a: None)
+    win._on_preflight_done(("mods", ""))
+    assert len(asked) == 2
+
+
+def test_no_sets_attention_without_a_pass_or_box(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.No)
+    attention = []
+    monkeypatch.setattr(win, "_set_mods_attention", attention.append)
+    win._on_preflight_done(("mods", ""))
+    assert passes == [] and plays == [] and shown == []
+    assert attention == [True]
+
+
+def test_failed_pass_shows_the_critical_box(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes)
+    win._on_preflight_done(("mods", ""))
+    passes[0](ModPassResult(ok=False, failed=("Maps",)))
+    assert plays == []
+    assert [t for t, _ in shown] == ["Mods verification failed"]
+
+
+def test_nothing_pending_falls_back_to_the_critical_box(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes, names=())
+    win._on_preflight_done(("mods", ""))
+    assert asked == [] and passes == []
+    assert [t for t, _ in shown] == ["Mods verification failed"]
+
+
+def test_no_offer_while_a_pass_is_running(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes)
+    win._mod_pass_running = True
+    win._on_preflight_done(("mods", ""))
+    assert asked == [] and passes == []
+    assert [t for t, _ in shown] == ["Mods verification failed"]
+
+
+def test_failed_pass_releases_the_status_hold(window, monkeypatch):
+    win = window()
+    asked, shown, plays, passes = _offer(win, monkeypatch, main_window.QMessageBox.Yes)
+    win._on_preflight_done(("mods", ""))
+    win._status_hold = True
+    win._show_line("Installing mods… 100%", "waiting")
+    passes[0](ModPassResult(ok=False, unavailable=True))
+    assert win._status_hold is False
+    # The released hold resumes the poll, whose population message hides the line.
+    assert win.status_line.isHidden()
