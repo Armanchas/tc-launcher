@@ -26,7 +26,7 @@ from requests.adapters import HTTPAdapter
 
 from . import mods
 from .backend import USER_AGENT
-from .config import DOWNLOAD_STAGING_DIR, is_game_dir, is_partial_install
+from .config import DOWNLOAD_STAGING_DIR, INSTALL_MARKER, is_game_dir, is_partial_install
 
 MANIFEST_FORMAT = 1
 CONCURRENCY = 4
@@ -558,3 +558,98 @@ def run_jobs(manifest: Manifest, jobs: list[FileJob], game_dir: str,
     finally:
         if own:
             session.close()
+
+
+@dataclass(frozen=True)
+class DownloadResult:
+    ok: bool
+    cancelled: bool = False
+    error: str = ""
+    files_fixed: int = 0
+
+
+class GameDownloadTask:
+    """One install or repair on a daemon thread (session-long work, like the
+    presence tailer, not a `run_worker` job). `on_progress` runs on worker
+    threads; `on_finished` runs once, on the task thread, whatever happens."""
+
+    def __init__(self, mode: str, game_dir: str, manifest_url: str,
+                 on_progress: Callable[[Progress], None],
+                 on_finished: Callable[[DownloadResult], None]):
+        if mode not in ("install", "repair"):
+            raise ValueError(f"unknown mode {mode!r}")
+        self.mode = mode
+        self.game_dir = game_dir
+        self.manifest_url = manifest_url
+        self._on_progress = on_progress
+        self._on_finished = on_finished
+        self._cancel = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            raise RuntimeError("GameDownloadTask can only be started once")
+        self._thread = threading.Thread(target=self._main, daemon=True)
+        self._thread.start()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _main(self) -> None:
+        try:
+            result = self._run()
+        except Exception as e:  # never let the UI wait forever
+            logger.exception("game download failed")
+            result = DownloadResult(ok=False, error=f"Download failed: {e}")
+        try:
+            self._on_finished(result)
+        except Exception:
+            logger.exception("download on_finished raised")
+
+    def _run(self) -> DownloadResult:
+        staging = os.path.join(self.game_dir, DOWNLOAD_STAGING_DIR)
+        marker = os.path.join(staging, INSTALL_MARKER)
+        os.makedirs(staging, exist_ok=True)
+        if self.mode == "install":
+            with open(marker, "w", encoding="utf-8"):
+                pass
+        if self._cancel.is_set():
+            return DownloadResult(ok=False, cancelled=True)
+        try:
+            manifest = fetch_manifest(self.manifest_url)
+        except ManifestError:
+            logger.exception("manifest unreadable")
+            return DownloadResult(ok=False, error="Couldn't read the download list")
+        try:
+            if self.mode == "install":
+                jobs = plan_install(manifest, self.game_dir)
+            else:
+                jobs = plan_repair(manifest, self.game_dir, self._on_progress, self._cancel)
+            short = free_space_shortfall(self.game_dir, jobs)
+            if short > 0:
+                gb = short / 1024 ** 3
+                return DownloadResult(ok=False,
+                                      error=f"Not enough free space: {gb:.1f} GB more needed")
+            if self._cancel.is_set():
+                raise Cancelled()
+            run_jobs(manifest, jobs, self.game_dir, self._on_progress, self._cancel)
+        except Cancelled:
+            return DownloadResult(ok=False, cancelled=True)
+        except DownloadError as e:
+            return DownloadResult(ok=False, error=str(e))
+        # The marker must go (a leftover makes the folder unplayable); the rest
+        # of the staging folder is only tidiness.
+        try:
+            if os.path.exists(marker):
+                os.remove(marker)
+        except OSError as e:
+            logger.exception("could not remove the install marker")
+            return DownloadResult(ok=False, error=f"Couldn't finish the install: {e}")
+        try:
+            shutil.rmtree(staging)
+        except OSError:
+            logger.exception("could not remove %s", staging)
+        return DownloadResult(ok=True, files_fixed=len(jobs))
