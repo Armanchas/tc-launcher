@@ -8,6 +8,7 @@ version is kept there (prune_cache).
 import json
 import logging
 import os
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Callable, NamedTuple, TypedDict
@@ -67,6 +68,17 @@ class Mod(NamedTuple):
     local: LocalModManifest | None
     remote: RemoteModManifest
     status: ModStatus
+
+
+@dataclass(frozen=True)
+class ModPassResult:
+    """What install_pending() did. Names are the mods' display names.
+    `unavailable`: the server's mod list could not be fetched, so nothing
+    was touched."""
+    ok: bool
+    installed: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    unavailable: bool = False
 
 
 class ModManager:
@@ -177,6 +189,43 @@ class ModManager:
         mods = self.get_mods_with_statuses(refresh)
         return all(mod.status == ModStatus.UP_TO_DATE for mod in mods)
 
+    def pending_mods(self, refresh: bool = True) -> list[Mod]:
+        """The offered mods that are not up to date (missing, outdated or corrupted)."""
+        return [mod for mod in self.get_mods_with_statuses(refresh)
+                if mod.status != ModStatus.UP_TO_DATE]
+
+    def install_pending(self, on_progress: Callable[[float], None] | None = None) -> ModPassResult:
+        """Install or reinstall every pending mod, in order, after a fresh
+        fetch of the server's list. A failed fetch touches nothing (load_mods
+        prunes only on a good one). A mod that fails is logged and the pass
+        goes on. Progress is 0..1 over the whole pass. Never raises."""
+        try:
+            if not self.load_mods():
+                return ModPassResult(ok=False, unavailable=True)
+            pending = self.pending_mods(refresh=False)
+        except Exception:
+            logger.exception("Couldn't work out which mods to install")
+            return ModPassResult(ok=False, unavailable=True)
+
+        installed: list[str] = []
+        failed: list[str] = []
+        count = len(pending)
+        for index, mod in enumerate(pending):
+            name = mod.remote.get("name") or mod.id
+
+            def step(fraction: float, index: int = index):
+                if on_progress is not None:
+                    on_progress((index + min(max(fraction, 0.0), 1.0)) / count)
+
+            try:
+                self.install_mod(mod, step)
+                installed.append(name)
+            except Exception:
+                logger.exception("Mod pass: couldn't install %s", name)
+                failed.append(name)
+            step(1.0)
+        return ModPassResult(ok=not failed, installed=tuple(installed), failed=tuple(failed))
+
     def attestation(self) -> str:
         """The mod digest reported to the server (`PUT /launcher/attestation`).
 
@@ -246,6 +295,12 @@ class ModManager:
         """Install or reinstall a mod; updates mods.json. Raises on failure."""
         if mod.status != ModStatus.NOT_INSTALLED and mod.local is not None:
             self.uninstall_mod(mod.local)
+            # Recorded as gone before extracting: if extraction fails, the
+            # record must not list files that are no longer the mod's, or the
+            # next attempt "uninstalls" them again -- deleting the vanilla
+            # files uninstall_mod just put back.
+            self.installed_mods.pop(mod.id, None)
+            self._write_installed_mods()
         files = self._download_and_extract(mod.remote, on_progress)
         self.installed_mods[mod.id] = {**mod.remote, "files": files}
         self._write_installed_mods()

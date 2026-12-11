@@ -2,6 +2,7 @@ import logging
 import os
 import time
 from datetime import datetime
+from typing import Callable
 from urllib.parse import urlparse
 
 from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
@@ -33,7 +34,7 @@ from ..config import (
 from ..desktop import open_path
 from ..gamefiles import check_game_files, describe
 from ..avatar import resolve_avatar, valid_steam_id
-from ..mods import ModManager
+from ..mods import ModManager, ModPassResult
 from ..oidc import Protocol
 from ..platforms import game_log_path, saved_paks_dir, steam_install_path
 from ..playtime import PLAYTIME_FILE, PlaySession, PlayTimeStore, format_last_played, format_play_time
@@ -53,7 +54,7 @@ from .background import ArtBackground
 from .game_download import DownloadController, format_progress
 from .install_dialog import InstallDialog
 from .settings_overlay import SettingsOverlay
-from .settings_sections import LOCK_NOTE, LOCK_NOTE_DOWNLOAD
+from .settings_sections import LOCK_NOTE, LOCK_NOTE_DOWNLOAD, LOCK_NOTE_MODS
 from .theme import STATUS_COLORS, SURFACE_HI, TEXT, TEXT_DIM
 from .welcome import DiscordWelcome, should_show_welcome
 from .workers import run_worker
@@ -80,6 +81,23 @@ DOWNLOAD_PAUSED = "Download paused — resume any time"
 #: A download's closing message (installed, paused...) stays this long before
 #: the population poll may take the status line back.
 DOWNLOAD_MESSAGE_MS = 10_000
+# After a download or repair the selected server's mods are installed (the
+# mod pass); these close it when it could not do everything.
+# While the exe is still missing the Mods section and Play are out of reach
+# (no valid folder), so those messages point at Repair game instead.
+MOD_PASS_FAILED_INSTALL = "Game installed, but some mods failed to install — open Mods to retry"
+MOD_PASS_FAILED_REPAIR = ("Game files repaired, but some mods failed to install — "
+                          "open Mods to retry")
+MOD_PASS_FAILED_INSTALL_NO_EXE = ("Game installed, but some mods failed to install — "
+                                  "use Repair game to try again")
+MOD_PASS_FAILED_REPAIR_NO_EXE = ("Game files repaired, but some mods failed to install — "
+                                 "use Repair game to try again")
+MOD_PASS_UNAVAILABLE = "Couldn't get the mod list — mods will install when you press Play"
+MOD_PASS_UNAVAILABLE_NO_EXE = "Couldn't get the mod list — use Repair game to try again"
+MOD_PASS_EXE_STILL_MISSING = "The game's exe is still missing — use Repair game to try again"
+MODS_QUIT_QUESTION = ("Mods are still installing. Quitting now can leave a mod "
+                      "half-installed. Quit anyway?")
+MOD_PASS_NO_SERVER = "Select a server so the launcher can reinstall its mods"
 
 #: The player count refreshes this often while the game runs (5 s otherwise).
 PLAYING_POLL_SECONDS = 60
@@ -190,6 +208,7 @@ class MainWindow(QMainWindow):
         self._download_cancelling = False
         self._download_line_state = ""
         self._notice_checked = False
+        self._mod_pass_running = False
         self._updating = False
         self.download = None
         self._use_download_controller(DownloadController(self))
@@ -565,15 +584,19 @@ class MainWindow(QMainWindow):
         While an OIDC game session is kept alive, closing the launcher would
         let the server session lapse 60 s later -- before a slow-starting game
         signs in, or before it signs in again. Offer to minimise instead."""
-        if self.download.is_running():
+        if self._busy_installing():
+            title, question = (("Mods still installing", MODS_QUIT_QUESTION)
+                               if self._mod_pass_running
+                               else ("Game still downloading", DOWNLOAD_QUIT_QUESTION))
             answer = QMessageBox.question(
-                self, "Game still downloading", DOWNLOAD_QUIT_QUESTION,
+                self, title, question,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
-            self.download.cancel()
+            if self.download.is_running():
+                self.download.cancel()
         if self._keepalive is not None and self._keepalive.is_running():
             answer = QMessageBox.question(
                 self, "Game still running",
@@ -616,7 +639,7 @@ class MainWindow(QMainWindow):
             icons.apply(self.chip_online, icons.DOT, color, CHIP_DOT_SIZE, filled=True)
             self.chip_online.setStyleSheet(f"QPushButton#chip {{ border-left: 3px solid {color}; }}")
             # "Game running…" and download progress stay up.
-            if not self.runner.is_running() and not self.download.is_running():
+            if not self.runner.is_running() and not self._busy_installing():
                 self.status_line.hide()
         else:
             self.status_line.setText(text)
@@ -629,19 +652,26 @@ class MainWindow(QMainWindow):
 
     def _update_primary_enabled(self):
         running = self.runner.is_running()
-        downloading = self.download.is_running()
+        downloading = self._busy_installing()
         # The lock-while-playing rule (spec): risky settings and Log out wait
-        # until the game has closed -- or the download has finished, which
-        # writes into the game folder.
-        self.overlay.set_game_running(
-            running or downloading,
-            LOCK_NOTE_DOWNLOAD if downloading and not running else LOCK_NOTE)
+        # until the game has closed -- or the download and its mod pass have
+        # finished, which write into the game folder.
+        if running or not downloading:
+            note = LOCK_NOTE
+        else:
+            note = LOCK_NOTE_MODS if self._mod_pass_running else LOCK_NOTE_DOWNLOAD
+        self.overlay.set_game_running(running or downloading, note)
         self.btn_logout.setEnabled(not (running or downloading))
         self.btn_download.setEnabled(not (running or downloading or self._updating))
         self.btn_locate.setEnabled(not (running or downloading))
         if running:
             self.btn_play.setText("Stop game")
             self.btn_play.setEnabled(True)
+            return
+        if self._mod_pass_running:
+            # No cancel: a mod install cannot be interrupted safely.
+            self.btn_play.setText("Installing mods…")
+            self.btn_play.setEnabled(False)
             return
         if downloading:
             self.btn_play.setText("Cancel download")
@@ -722,9 +752,9 @@ class MainWindow(QMainWindow):
         info = self._update_info
         if info is None:
             return
-        if self.download.is_running():
+        if self._busy_installing():
             # The update's status would fight the download's for the line,
-            # and quitting pauses the download.
+            # and quitting pauses the download (or cuts a mod install short).
             QMessageBox.information(self, "Update launcher", UPDATE_DURING_DOWNLOAD)
             return
         answer = QMessageBox.question(
@@ -806,6 +836,8 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.Yes:
                 self.runner.stop()
             return
+        if self._mod_pass_running:
+            return  # the button is disabled; a mod install cannot be cut short
         if self.download.is_running():
             # Nothing is lost: the parts on disk resume next time.
             self._download_cancelling = True
@@ -829,8 +861,13 @@ class MainWindow(QMainWindow):
         controller.progress.connect(self._on_download_progress)
         controller.finished.connect(self._on_download_finished)
 
+    def _busy_installing(self) -> bool:
+        """A game download or the mod pass after it is writing into the game
+        folder. Everything a download locks, this locks."""
+        return self.download.is_running() or self._mod_pass_running
+
     def _download_blocked(self) -> bool:
-        return self.download.is_running() or self.runner.is_running() or self._updating
+        return self._busy_installing() or self.runner.is_running() or self._updating
 
     def start_download(self):
         """Card or main button. A partial download resumes and a game missing
@@ -918,16 +955,99 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Download failed", result.error)
 
     def _on_download_succeeded(self, result):
-        """Everything shown after a good install or repair lives here."""
-        if self._download_mode == "repair":
+        """Everything shown after a good install or repair lives here.
+
+        With a server selected, its mods are installed first (the mod pass):
+        mods are per server, and reinstalling one that owns the exe is what
+        brings a missing exe back -- a repair keeps the vanilla exe in
+        mod-originals/ by design."""
+        repair = self._download_mode == "repair"
+        if repair:
             n = result.files_fixed
             text = (f"Repaired {n} file" if n == 1 else f"Repaired {n} files") if n \
                 else "Game files are fine"
         else:
             text = "Game installed"
-            if should_show_welcome(self.config):
-                self.welcome_card.show()
-        self._show_download_message(text, "online")
+        if not self.config.server_discovery_addr:
+            if self.config.game_exe_missing():
+                self._show_download_message(MOD_PASS_NO_SERVER, "waiting")
+            else:
+                self._show_download_message(text, "online")
+            self._after_install_extras(repair)
+            return
+        self._run_mod_pass(lambda passed: self._on_mod_pass_after_download(repair, text, passed))
+
+    def _on_mod_pass_after_download(self, repair: bool, text: str, passed: ModPassResult):
+        self._refresh_account_ui()  # the pass may have brought the exe back
+        no_exe = self.config.game_exe_missing()
+        if passed.unavailable:
+            # Never "Game files are fine" while the exe is still missing.
+            message = MOD_PASS_UNAVAILABLE_NO_EXE if no_exe \
+                else f"{text}. {MOD_PASS_UNAVAILABLE}"
+            self._show_download_message(message, "waiting")
+        elif not passed.ok:
+            self._set_mods_attention(True)
+            if no_exe:
+                message = MOD_PASS_FAILED_REPAIR_NO_EXE if repair else MOD_PASS_FAILED_INSTALL_NO_EXE
+            else:
+                message = MOD_PASS_FAILED_REPAIR if repair else MOD_PASS_FAILED_INSTALL
+            self._show_download_message(message, "waiting")
+        elif no_exe:
+            # The server's mods do not own the exe: nothing here brought it back.
+            self._set_mods_attention(False)
+            self._show_download_message(MOD_PASS_EXE_STILL_MISSING, "waiting")
+        else:
+            self._set_mods_attention(False)
+            if passed.installed:
+                text += ", mods reinstalled" if repair else ", mods installed"
+            self._show_download_message(text, "online")
+        self._after_install_extras(repair)
+
+    def _after_install_extras(self, repair: bool):
+        if not repair and should_show_welcome(self.config):
+            self.welcome_card.show()
+
+    # --- the mod pass ---
+
+    def _run_mod_pass(self, on_done: Callable[[ModPassResult], None]) -> None:
+        """Install the selected server's pending mods off the GUI thread,
+        with the same locks as a download, then call on_done (GUI thread).
+
+        Skipped while the Mods section is mid-install: load_mods() would
+        rewrite mods.json under it."""
+        if self._mods_busy:
+            on_done(ModPassResult(ok=False, unavailable=True))
+            return
+        self._mod_pass_running = True
+        self.overlay.mods.set_pass_running(True)
+        self._status_hold = True  # until the closing message's timer
+        self.download_bar.setValue(0)
+        self.download_bar.show()
+        self._show_line("Installing mods…", "waiting")
+        self._update_primary_enabled()
+
+        def finish(passed: ModPassResult):
+            self._mod_pass_running = False
+            self.download_bar.hide()
+            # The Mods section starts its refresh before the unlock below.
+            self.overlay.mods.set_pass_running(False)
+            self._update_primary_enabled()
+            on_done(passed)
+
+        def failed(error: Exception):
+            # install_pending never raises; this is belt and braces.
+            logger.error("Mod pass failed: %s", error)
+            finish(ModPassResult(ok=False))
+
+        run_worker(self.mod_manager.install_pending,
+                   on_finished=finish, on_failed=failed,
+                   on_progress=self._on_mod_pass_progress)
+
+    def _on_mod_pass_progress(self, fraction: float):
+        if not self._mod_pass_running:
+            return  # a late report after finished
+        self.download_bar.setValue(int(1000 * fraction))
+        self._show_line(f"Installing mods… {int(fraction * 100)}%", "waiting")
 
     def _show_download_message(self, text: str, state: str):
         self._status_hold = True
@@ -936,7 +1056,7 @@ class MainWindow(QMainWindow):
         def release():
             # Only our own message: a later one owns its hold.
             if self._status_hold and self.status_line.text() == text \
-                    and not self.download.is_running():
+                    and not self._busy_installing():
                 self._release_status_hold()
 
         QTimer.singleShot(DOWNLOAD_MESSAGE_MS, release)

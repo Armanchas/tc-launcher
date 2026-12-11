@@ -115,6 +115,7 @@ def window(qapp, tmp_path, monkeypatch):
         win.status_timer.stop()
         if isinstance(win.download, FakeDownload):
             win.download.running = False  # else close() asks about the download
+        win._mod_pass_running = False  # likewise for a mod pass left running
         win.close()
 
 
@@ -929,3 +930,286 @@ def test_card_hidden_when_game_dir_becomes_invalid(window):
     win._refresh_account_ui()
     assert not win.welcome_card.isVisible()
     assert win.game_notice.isVisible()
+
+
+# --- the mod pass after a download or repair (Task 11) ---
+
+from tclauncher.mods import ModPassResult  # noqa: E402
+
+
+def _with_server(prepare=None):
+    def prep(config, tmp_path):
+        if prepare:
+            prepare(config, tmp_path)
+        config.server_discovery_addr = "https://server.invalid"
+    return prep
+
+
+def _finish_install(win, fake):
+    """Start a resumed install, make the folder a valid game, finish it."""
+    win.btn_download.click()
+    game = win.config.game_dir
+    exe = os.path.join(game, GAME_EXE_RELPATH)
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    open(exe, "wb").close()
+    os.remove(os.path.join(game, DOWNLOAD_STAGING_DIR, INSTALL_MARKER))
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=218))
+
+
+def _pass_call(win):
+    calls = [c for c in win.worker_calls if c[0] == win.mod_manager.install_pending]
+    assert len(calls) == 1
+    return calls[0][2]
+
+
+def _record_pass(win, monkeypatch):
+    done = []
+    monkeypatch.setattr(win, "_run_mod_pass", done.append)
+    return done
+
+
+def test_mod_pass_runs_after_install_when_a_server_is_set(window, monkeypatch):
+    def prep(config, tmp_path):
+        config.discord_welcome_shown = True  # hidden on startup
+    win = window(_with_server(lambda c, t: (prep(c, t), _partial(c, t))))
+    win.config.discord_welcome_shown = False
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _finish_install(win, fake)
+    assert len(passes) == 1
+    assert win.status_line.text() != "Game installed"
+    assert not win.welcome_card.isVisible()  # only after the pass
+    passes[0](ModPassResult(ok=True, installed=("TC Update",)))
+    assert win.status_line.text() == "Game installed, mods installed"
+    assert win.welcome_card.isVisible()
+
+
+def test_mod_pass_with_nothing_to_install_says_game_installed(window, monkeypatch):
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _finish_install(win, fake)
+    passes[0](ModPassResult(ok=True))
+    assert win.status_line.text() == "Game installed"
+
+
+def test_mod_pass_skipped_without_a_server(window, monkeypatch):
+    win = window(_partial)
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _finish_install(win, fake)
+    assert passes == []
+    assert win.status_line.text() == "Game installed"
+
+
+def test_without_a_server_a_missing_exe_asks_for_one(window, monkeypatch):
+    win = window()
+    os.remove(win.config.game_exe())
+    win._refresh_account_ui()
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    win.btn_download.click()
+    assert win._download_mode == "repair"
+    # The repair kept the vanilla exe in mod-originals/; the live one is still gone.
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=0))
+    assert passes == []
+    assert win.status_line.text() == "Select a server so the launcher can reinstall its mods"
+    assert win._download_line_state == "waiting"
+
+
+def test_repair_messages_after_the_pass(window, monkeypatch):
+    win = window(_with_server())
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    win._download_mode = "repair"
+    fake.start("repair", win.config.game_dir, "")
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=2))
+    passes[-1](ModPassResult(ok=True, installed=("TC Update",)))
+    assert win.status_line.text() == "Repaired 2 files, mods reinstalled"
+    fake.start("repair", win.config.game_dir, "")
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=0))
+    passes[-1](ModPassResult(ok=True))
+    assert win.status_line.text() == "Game files are fine"
+    fake.start("repair", win.config.game_dir, "")
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=0))
+    passes[-1](ModPassResult(ok=False, installed=("A",), failed=("B",)))
+    assert win.status_line.text() == main_window.MOD_PASS_FAILED_REPAIR
+    assert win._download_line_state == "waiting"
+    assert win._mods_attention
+
+
+def test_install_failure_and_unavailable_messages(window, monkeypatch):
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _finish_install(win, fake)
+    passes[-1](ModPassResult(ok=False, failed=("TC Update",)))
+    assert win.status_line.text() == (
+        "Game installed, but some mods failed to install — open Mods to retry")
+    assert win._download_line_state == "waiting"
+    win._download_mode = "install"
+    fake.start("install", win.config.game_dir, "")
+    fake.finished.emit(DownloadResult(ok=True))
+    passes[-1](ModPassResult(ok=False, unavailable=True))
+    assert win.status_line.text() == (
+        "Game installed. Couldn't get the mod list — mods will install when you press Play")
+
+
+def test_locks_held_during_the_mod_pass(window, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    _finish_install(win, fake)
+    k = _pass_call(win)
+    assert win._status_hold
+    assert win.btn_play.text() == "Installing mods…"
+    assert not win.btn_play.isEnabled()
+    assert not win.btn_logout.isEnabled()
+    assert not win.overlay.game.game_dir_edit.isEnabled()
+    assert win.overlay.game.lock_note.text() == \
+        "Wait for the mods to finish installing to change this"
+    assert not win.btn_download.isEnabled()
+    assert not win.btn_locate.isEnabled()
+    assert win._download_blocked()
+    # A status poll neither takes the line nor unlocks anything.
+    win.worker_calls.clear()
+    win._poll_status()
+    assert win.worker_calls == []
+    win._update_primary_enabled()
+    assert not win.btn_play.isEnabled()
+    assert not win.overlay.game.game_dir_edit.isEnabled()
+    # Progress, delivered on the GUI thread by run_worker.
+    k["on_progress"](0.5)
+    assert win.status_line.text() == "Installing mods… 50%"
+    assert win.download_bar.isVisible()
+    assert win.download_bar.value() == 500
+    # A click does nothing: a mod install cannot be interrupted safely.
+    win.on_primary_clicked()
+    assert fake.cancelled == 0
+    # Quitting asks the download question.
+    asked = []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda parent, title, text, *a, **kw:
+                        asked.append(text) or main_window.QMessageBox.No)
+    event = QCloseEvent()
+    win.closeEvent(event)
+    assert not event.isAccepted()
+    assert asked == ["Mods are still installing. Quitting now can leave a mod "
+                     "half-installed. Quit anyway?"]
+    # A launcher update waits.
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "information",
+                        lambda parent, title, text: shown.append(text))
+    win._update_info = type("U", (), {"version": "9.9.9", "url": "u", "sha256": ""})()
+    win._start_update()
+    assert shown == [main_window.UPDATE_DURING_DOWNLOAD]
+
+    k["on_finished"](ModPassResult(ok=True, installed=("TC Update",)))
+    assert win.status_line.text() == "Game installed, mods installed"
+    assert not win.download_bar.isVisible()
+    assert win.btn_logout.isEnabled()
+    assert win.overlay.game.game_dir_edit.isEnabled()
+    assert win.btn_play.text() != "Installing mods…"
+    assert not win._download_blocked()
+
+
+def test_mod_pass_skipped_while_the_mods_section_installs(window, monkeypatch):
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    win._on_mods_busy(True)
+    _finish_install(win, fake)
+    assert [c for c in win.worker_calls if c[0] == win.mod_manager.install_pending] == []
+    assert win.status_line.text() == (
+        "Game installed. Couldn't get the mod list — mods will install when you press Play")
+
+
+def test_the_mods_section_waits_for_the_mod_pass(window, monkeypatch):
+    win = window(_with_server(_partial))
+    monkeypatch.setattr(settings_sections, "run_worker",
+                        lambda fn, *a, **k: win.worker_calls.append((fn, a, k)))
+    fake = _attach_fake(win)
+    _finish_install(win, fake)
+    k = _pass_call(win)
+    win.worker_calls.clear()
+    win.chip_mods.click()
+    assert win.overlay.mods.isVisible()
+    # No list read under the pass: load_mods() would rewrite mods.json.
+    assert [c for c in win.worker_calls
+            if c[0] == win.mod_manager.get_mods_with_statuses] == []
+    assert win.overlay.mods.message.text() == "Installing mods…"
+    assert win.overlay.mods.buttons == []  # nothing stale to enable afterwards
+    order = []
+    real_set = win.overlay.mods.set_pass_running
+    monkeypatch.setattr(win.overlay.mods, "set_pass_running",
+                        lambda running: (order.append("mods"), real_set(running)))
+    real_lock = win.overlay.set_game_running
+    monkeypatch.setattr(win.overlay, "set_game_running",
+                        lambda *a: (order.append(("lock", a[0])), real_lock(*a)))
+    k["on_finished"](ModPassResult(ok=True))
+    # The section starts its refresh before the lock comes off.
+    assert order.index("mods") < order.index(("lock", False))
+    assert [c for c in win.worker_calls
+            if c[0] == win.mod_manager.get_mods_with_statuses] != []
+
+
+def test_closing_during_the_mod_pass_defaults_to_no(window, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    _finish_install(win, fake)
+    seen = []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda parent, title, text, buttons, default:
+                        seen.append((title, default)) or default)
+    event = QCloseEvent()
+    win.closeEvent(event)
+    assert not event.isAccepted()
+    assert seen == [("Mods still installing", main_window.QMessageBox.No)]
+    assert fake.cancelled == 0
+
+
+def _exe_missing_repair(win, fake, passes, passed):
+    os.remove(win.config.game_exe())
+    win._download_mode = "repair"
+    fake.start("repair", win.config.game_dir, "")
+    fake.finished.emit(DownloadResult(ok=True, files_fixed=0))
+    passes[-1](passed)
+
+
+def test_exe_still_missing_after_a_failed_pass_points_at_repair(window, monkeypatch):
+    win = window(_with_server())
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _exe_missing_repair(win, fake, passes, ModPassResult(ok=False, failed=("TC Update",)))
+    assert win.status_line.text() == (
+        "Game files repaired, but some mods failed to install — use Repair game to try again")
+
+
+def test_exe_still_missing_after_an_unavailable_pass_points_at_repair(window, monkeypatch):
+    win = window(_with_server())
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _exe_missing_repair(win, fake, passes, ModPassResult(ok=False, unavailable=True))
+    assert win.status_line.text() == "Couldn't get the mod list — use Repair game to try again"
+
+
+def test_install_failure_with_the_exe_missing_points_at_repair(window, monkeypatch):
+    win = window(_with_server(_partial))
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _finish_install(win, fake)
+    os.remove(win.config.game_exe())
+    passes[-1](ModPassResult(ok=False, failed=("TC Update",)))
+    assert win.status_line.text() == (
+        "Game installed, but some mods failed to install — use Repair game to try again")
+
+
+def test_exe_still_missing_after_a_good_pass_points_at_repair(window, monkeypatch):
+    win = window(_with_server())
+    fake = _attach_fake(win)
+    passes = _record_pass(win, monkeypatch)
+    _exe_missing_repair(win, fake, passes, ModPassResult(ok=True))
+    assert win.status_line.text() == "The game's exe is still missing — use Repair game to try again"
+    assert win._download_line_state == "waiting"

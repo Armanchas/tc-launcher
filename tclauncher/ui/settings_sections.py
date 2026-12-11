@@ -59,6 +59,7 @@ GAME_DIR_PARTIAL = ("The game download in this folder isn't finished. "
 
 LOCK_NOTE = "Close the game to change this"
 LOCK_NOTE_DOWNLOAD = "Finish or cancel the download to change this"
+LOCK_NOTE_MODS = "Wait for the mods to finish installing to change this"
 GITHUB_URL = f"https://github.com/{DEFAULT_REPO}"
 WEBSITE_URL = "https://tc-stormrunners.xyz/"
 
@@ -459,6 +460,7 @@ class ModsSection(Section):
         self.config = config
         self.buttons: list[QPushButton] = []
         self._installing = False
+        self._pass_running = False  # the main window's mod pass
 
         self.message = QLabel("")
         self.message.setObjectName("dim")
@@ -483,7 +485,21 @@ class ModsSection(Section):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._installing:
+        if not self._installing and not self._pass_running:
+            self.refresh()
+
+    def set_pass_running(self, running: bool):
+        """The main window's mod pass (after a download) is installing.
+        Meanwhile the list is not read -- load_mods() would rewrite mods.json
+        and the shared install record under the pass -- and nothing can be
+        installed here; afterwards the list is read again if it is showing."""
+        self._pass_running = running
+        if running:
+            # Dropped, not disabled: their statuses go stale under the pass,
+            # and the unlock afterwards must have nothing old to enable.
+            self._clear()
+            self.message.setText("Installing mods…")
+        elif self.isVisible() and not self._installing:
             self.refresh()
 
     def refresh(self):
