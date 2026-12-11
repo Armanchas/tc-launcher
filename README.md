@@ -50,6 +50,7 @@ somewhere like `C:\Program Files`, move it or run the launcher as administrator.
 2. **Log in with Steam.** Your browser opens Steam's sign-in page. An existing
    session from the old launcher carries over and needs no new login.
 3. **Install mods** from the Mods chip at the top right, if the server uses them.
+   Pressing Play with a mod missing or out of date also offers to install it.
 4. **Press Play.** While the game runs, the button reads **Stop game**.
 
 ---
@@ -125,8 +126,9 @@ are signed in; signing in is not needed to download).
 2. Watch the progress bar, or cancel it. **Closing the launcher or cancelling
    only pauses it.** The card then reads **Resume download** and continues where
    it stopped, even after a restart. A half-installed folder never offers Play.
-3. When it finishes the launcher points at the folder, and you carry on with
-   the first-run steps above (the mods install from the Mods chip as usual).
+3. When it finishes the launcher points at the folder. If a server is already
+   chosen, it then installs that server's mods under the same progress bar;
+   otherwise carry on with the first-run steps above.
 
 Already have the game? **Locate...** (on the card, or Settings, Game) still works
 and nothing is downloaded.
@@ -135,7 +137,9 @@ If a game file is damaged or missing, for example "The game's exe is missing"
 or "Game files changed", use **Settings, Game, Verify & repair game files**
 (or **Repair game** on the card). It checks every game file and downloads again
 only what is wrong. It never touches files a mod installed, and your own files
-(screenshots, ReShade) are left alone. It is locked while the game runs.
+(screenshots, ReShade) are left alone. Afterwards it reinstalls any of the
+server's mods that are missing or damaged, so a mod that brings its own exe
+puts it back. It is locked while the game runs.
 
 The first time you open the launcher with a game, it also offers a one-time
 invitation to the community **Discord**. Joining is recommended: with a small
@@ -294,14 +298,15 @@ listed: nothing legitimate goes there. A `Couldn't read:` line means the
 launcher was not allowed to open that file or folder; check its permissions,
 or whether another program (an antivirus scan) has it open, then try again.
 
-**"The game's exe is missing" (the launcher asks for the game files again)**
+**"The game's exe is missing"**
 
 The folder you picked is the game, but `Prospect-Win64-Shipping.exe` is gone
 from `Prospect/Binaries/Win64`. On launcher 1.2.2 and older this happens when a
 mod that brings its own exe is removed, for example after switching to a
 server that does not offer it; an antivirus can also remove an edited exe.
 Press **Repair game** on the launcher's card, or use Settings, Game,
-**Verify & repair game files**; it downloads the exe again, then press Play. If
+**Verify & repair game files**; it downloads the exe again (or reinstalls the
+mod that owns it, when a server is chosen), then press Play. If
 the repair cannot reach the download server, reinstall the game files or copy
 the exe back from another copy of the game instead. Newer launchers keep the original exe when a mod replaces it
 and put it back when the mod is removed.

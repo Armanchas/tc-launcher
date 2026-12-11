@@ -215,3 +215,20 @@ def test_controller_is_running_until_finished_delivered(qapp, http_server, tmp_p
         time.sleep(0.01)
     assert states == [False]
     assert not c.is_running()
+
+
+def test_controller_not_left_running_when_start_fails(qapp, tmp_path, monkeypatch):
+    # A task that cannot start (bad mode, no thread to spare) must not leave the
+    # launcher stuck on "Cancel download" for the rest of the session.
+    from tclauncher.ui import game_download
+    c = game_download.DownloadController()
+    with pytest.raises(ValueError):
+        c.start("upgrade", str(tmp_path), "http://unused/")
+    assert not c.is_running()
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(game_download.GameDownloadTask, "start", no_thread)
+    with pytest.raises(RuntimeError):
+        c.start("install", str(tmp_path), "http://unused/")
+    assert not c.is_running()

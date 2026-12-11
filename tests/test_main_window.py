@@ -883,6 +883,19 @@ def test_repair_request_goes_through_the_guards(window, monkeypatch):
     assert len(fake.started) == 1
 
 
+def test_no_repair_while_the_mods_section_installs(window):
+    # A repair plans from mods.json; a mod install rewrites it and the files.
+    win = window(lambda config, tmp_path: None)
+    fake = _attach_fake(win)
+    win.overlay.mods_busy.emit(True)
+    win.start_repair()
+    win.start_download()
+    assert fake.started == []
+    win.overlay.mods_busy.emit(False)
+    win.start_repair()
+    assert len(fake.started) == 1
+
+
 # --- Discord welcome card ---
 
 def test_window_shows_card_on_startup(window):

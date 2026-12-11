@@ -21,7 +21,9 @@ def test_object_url_encodes_spaces():
         "https://dl.example/game/b1/Prospect/Binaries/Win64/The%20Cycle%20Setup.exe.zst"
 
 
-@pytest.mark.parametrize("path", ["/etc/x", "../x", "a/../../x", "C:/x", "a\\b", "", "a//b", "./x"])
+@pytest.mark.parametrize("path", ["/etc/x", "../x", "a/../../x", "C:/x", "a\\b", "", "a//b", "./x",
+                                  # Windows: a stream, trailing dot/space, device names
+                                  "a/b:c", "a./b", "a /b", "a/b.", "NUL", "a/con.txt", "Lpt1"])
 def test_unsafe_paths_refused(path):
     with pytest.raises(ManifestError):
         parse_manifest(with_file(path=path), URL)

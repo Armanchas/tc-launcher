@@ -46,9 +46,14 @@ class DownloadController(QObject):
         self._phase, self._max_done = "", -1
         # Held until finished is emitted, so the thread's callbacks always have
         # a live task and controller (gotcha 2's spirit).
-        self._task = GameDownloadTask(mode, game_dir, manifest_url,
-                                      self._on_progress, self._on_finished)
-        self._task.start()
+        try:
+            self._task = GameDownloadTask(mode, game_dir, manifest_url,
+                                          self._on_progress, self._on_finished)
+            self._task.start()
+        except BaseException:
+            # Nothing will ever emit finished: never stay "running".
+            self._clear(None)
+            raise
 
     def cancel(self) -> None:
         if self._task is not None:

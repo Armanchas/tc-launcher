@@ -869,7 +869,10 @@ class MainWindow(QMainWindow):
         return self.download.is_running() or self._mod_pass_running
 
     def _download_blocked(self) -> bool:
-        return self._busy_installing() or self.runner.is_running() or self._updating
+        # _mods_busy: the Mods section is installing; a repair plans from the
+        # mods.json that install is rewriting.
+        return (self._busy_installing() or self.runner.is_running() or self._updating
+                or self._mods_busy)
 
     def start_download(self):
         """Card or main button. A partial download resumes and a game missing

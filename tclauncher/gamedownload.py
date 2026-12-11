@@ -37,6 +37,8 @@ HTTP_TIMEOUT = (5, 30)  # connect, read
 PROGRESS_INTERVAL = 0.1
 SPEED_WINDOW = 5.0
 _HASH_RE = re.compile(r"[0-9a-f]{32}")
+# Names Windows maps to a device whatever the folder or extension.
+_DEVICE_RE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?")
 
 
 class ManifestError(Exception):
@@ -73,7 +75,11 @@ def _safe_path(path: object) -> str:
     if not isinstance(path, str) or not path or "\\" in path or path.startswith("/"):
         raise ManifestError(f"unsafe path in manifest: {path!r}")
     parts = path.split("/")
-    if ":" in parts[0] or any(p in ("", ".", "..") for p in parts):
+    if any(p in ("", ".", "..") for p in parts):
+        raise ManifestError(f"unsafe path in manifest: {path!r}")
+    # Legal on Linux, something else on Windows: a drive or a data stream
+    # (":"), a name Windows silently trims (trailing dot or space), a device.
+    if any(":" in p or p.endswith((".", " ")) or _DEVICE_RE.fullmatch(p) for p in parts):
         raise ManifestError(f"unsafe path in manifest: {path!r}")
     return path
 

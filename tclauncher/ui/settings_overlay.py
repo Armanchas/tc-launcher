@@ -179,6 +179,7 @@ class SettingsOverlay(QWidget):
     def _on_mods_busy(self, busy: bool):
         self._installing = busy
         self._lock_server()
+        self.game.set_mods_installing(busy)
         self.mods_busy.emit(busy)
 
     def _lock_server(self):

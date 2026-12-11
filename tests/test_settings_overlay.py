@@ -684,6 +684,21 @@ def test_repair_button_locked_while_the_game_runs(make):
     assert overlay.game.repair_button.isEnabled()
 
 
+def test_game_folder_and_repair_locked_while_a_mod_installs(make, held_install):
+    overlay = make(mods=FakeMods([_mod(ModStatus.NOT_INSTALLED)]))
+    overlay.open_section("mods")
+    overlay.mods.buttons[0].click()
+    game = overlay.game
+    assert not game.repair_button.isEnabled()
+    assert not game.game_dir_edit.isEnabled()
+    assert not game.game_dir_browse.isEnabled()
+    assert game.env_table.isEnabled()  # only what touches the game folder
+    assert game.lock_note.text() == "Wait for the mods to finish installing to change this"
+    held_install[0](None)  # the install finishes
+    assert game.repair_button.isEnabled()
+    assert game.game_dir_edit.isEnabled()
+
+
 def test_repair_button_disabled_without_a_game_dir(make, config):
     config.game_dir = ""
     overlay = make()

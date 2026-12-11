@@ -162,6 +162,12 @@ class GameSection(Section):
     def __init__(self, config: ConfigManager, parent: QWidget | None = None):
         super().__init__(parent)
         self.config = config
+        # Two reasons to lock: the game (or a download) is running, or the
+        # Mods section is installing -- a repair or a folder change would
+        # race the install's writes and its mods.json.
+        self._run_locked = False
+        self._run_note = LOCK_NOTE
+        self._mods_installing = False
 
         self.game_dir_edit = QLineEdit(config.game_dir)
         self.game_dir_edit.setPlaceholderText("The folder usually named 'Release'")
@@ -227,7 +233,16 @@ class GameSection(Section):
         self.game_dir_note.setVisible(is_game_without_exe(folder))
 
     def set_locked(self, locked: bool, note: str = LOCK_NOTE):
-        super().set_locked(locked, note)
+        self._run_locked, self._run_note = locked, note
+        self._apply_lock()
+
+    def set_mods_installing(self, installing: bool):
+        self._mods_installing = installing
+        self._apply_lock()
+
+    def _apply_lock(self):
+        note = LOCK_NOTE_MODS if self._mods_installing and not self._run_locked else self._run_note
+        super().set_locked(self._run_locked or self._mods_installing, note)
         self._refresh_repair()
 
     def showEvent(self, event):
