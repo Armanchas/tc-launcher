@@ -60,7 +60,7 @@ def test_locate_refusal_names_the_missing_exe(window, tmp_path, monkeypatch):
     win.locate_game_files()
     assert win.config.game_dir == before
     assert shown and shown[0][0] == "Game exe missing"
-    assert "Reinstall the game files" in shown[0][1]
+    assert "Repair game" in shown[0][1]
 
 
 def test_locate_refusal_for_an_unrelated_folder_is_unchanged(window, tmp_path, monkeypatch):

@@ -53,7 +53,7 @@ from .workers import run_worker
 GAME_DIR_NOT_GAME = ("That folder doesn't contain the game. Pick the folder usually "
                      "named 'Release', the one holding Prospect/. Not saved.")
 GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing — a mod or "
-                        "your antivirus may have removed it. Reinstall the game files. "
+                        "your antivirus may have removed it. Use Repair game on the main screen to download it again. "
                         "Not saved.")
 
 LOCK_NOTE = "Close the game to change this"

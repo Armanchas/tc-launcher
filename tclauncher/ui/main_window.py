@@ -84,7 +84,7 @@ LOCATE_EXE_MISSING = (
     "That folder holds The Cycle, but "
     "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe is missing — a mod or "
     "your antivirus may have removed it.\n\n"
-    "Reinstall the game files, or pick another folder.")
+    "Use Repair game to download it again, or pick another folder.")
 
 
 #: The player count refreshes this often while the game runs (5 s otherwise).

@@ -79,7 +79,7 @@ def is_game_without_exe(path: str) -> bool:
 
     A mod that replaced the exe and was uninstalled by a launcher without
     mod-originals/ (1.2.2 and older) deletes it; an antivirus can quarantine an
-    edited one. Reinstalling is the fix, so the UI says that instead of "game
+    edited one. Repair (a download) is the fix, so the UI says that instead of "game
     files not set". The empty-path guard matters: os.path.join("", "Prospect")
     is relative to the cwd.
     """

@@ -18,14 +18,15 @@ Both builds come from the same code, so the two platforms stay in step.
    [Releases page](https://github.com/Armanchas/tc-launcher/releases/latest).
    The file name has no version in it. That is deliberate, so the launcher can
    replace itself when it updates.
-2. Move it into the game's `Release` folder, the one holding
+2. If you already have the game, move it into the game's `Release` folder, the one holding
    `Prospect\Binaries\Win64\Prospect-Win64-Shipping.exe`, so that `launcher.exe`
    sits next to the `Prospect` folder.
 3. Double-click it. There is no installer. The launcher finds the game beside it
    and sets itself up.
 
-Put it somewhere else and nothing breaks. The main screen shows a **Locate...**
-link instead, and you point it at the `Release` folder once.
+Put it somewhere else and nothing breaks. The main screen shows a **Download
+game** button and a **Locate...** link instead. If you do not have the game
+yet, see [Getting the game](#getting-the-game); if you do, Locate it once.
 
 You can keep the old launcher installed alongside this one. They share the same
 `config.json`, so whichever you run finds the same server and login.
@@ -81,13 +82,15 @@ chmod +x TCLauncher-*-x86_64.AppImage
 ./TCLauncher-*-x86_64.AppImage
 ```
 
-The AppImage does not need to live in the game folder. You point it at the game
-once with the Locate link.
+The AppImage does not need to live in the game folder. Download the game from the
+launcher, or point it at an existing copy once with the Locate link.
 
 ### First run
 
-1. **Locate your game files.** The folder is usually called `Release`. You only
-   need this before pressing Play, and Settings (the cog) can set it too.
+1. **Get the game files.** Press **Download game** (see
+   [Getting the game](#getting-the-game)), or **Locate** an existing copy; the
+   folder is usually called `Release`. You only need this before pressing Play,
+   and Settings (the cog) can set it too.
 2. **Choose the server** under Settings → Server, using the community server's
    discovery URL.
 3. **Log in with Steam** in the browser window that opens.
@@ -104,6 +107,41 @@ Keep the native Steam client running and signed in. The launcher handles the
 rest of the Steam setup itself on every launch. If sign-in fails on a brand new
 Steam install, open Steam, let it finish updating, turn on Steam Play in its
 settings, and restart it once.
+
+---
+
+## Getting the game
+
+You do not need a separate download any more. With no game files set, the
+launcher shows **Download game** (on the card, and as the main button once you
+are signed in; signing in is not needed to download).
+
+1. Press **Download game** and pick a folder. The default is `Games/The Cycle`
+   in your home folder (`%USERPROFILE%\Games\The Cycle` on Windows). The
+   folder must be empty or new; if it holds other files the launcher makes a
+   `The Cycle` subfolder in it. The dialog shows the free space and refuses to
+   start without enough: about 10 GB is downloaded and about 22 GB ends up on disk. The launcher
+   shows the exact size before it starts.
+2. Watch the progress bar, or cancel it. **Closing the launcher or cancelling
+   only pauses it.** The card then reads **Resume download** and continues where
+   it stopped, even after a restart. A half-installed folder never offers Play.
+3. When it finishes the launcher points at the folder, and you carry on with
+   the first-run steps above (the mods install from the Mods chip as usual).
+
+Already have the game? **Locate...** (on the card, or Settings, Game) still works
+and nothing is downloaded.
+
+If a game file is damaged or missing, for example "The game's exe is missing"
+or "Game files changed", use **Settings, Game, Verify & repair game files**
+(or **Repair game** on the card). It checks every game file and downloads again
+only what is wrong. It never touches files a mod installed, and your own files
+(screenshots, ReShade) are left alone. It is locked while the game runs.
+
+The first time you open the launcher with a game, it also offers a one-time
+invitation to the community **Discord**. Joining is recommended: with a small
+player base it is where people say when they are playing, and where events and
+announcements go. Press **Not now** and it never asks again; the link stays in
+Settings, About.
 
 ---
 
@@ -126,10 +164,10 @@ them; press Esc, ✕ or click outside to close. A value the launcher can't read
 (for example launch flags with an unclosed quote) is shown in red and not saved.
 
 While the game is running, settings that would break it are locked until it
-closes: Server, game folder, Proton, prefix, umu-run, Gamescope, mod installs,
+closes: Server, game folder, Verify & repair, Proton, prefix, umu-run, Gamescope, mod installs,
 and Log out.
 
-- **Game:** game folder, launch flags (e.g. `-log`), environment variables, and
+- **Game:** game folder, **Verify & repair game files**, launch flags (e.g. `-log`), environment variables, and
   **Show game status on Discord** (on by default)
 - **Mods:** each mod's status, with Install / Update / Reinstall
 - **Online:** who is online right now and the 10 latest matches, with how long
@@ -234,13 +272,24 @@ is kept; wait a moment and press Play again.
 Read `~/.tclauncher/game.log` and look for `Client API initialized 1`, which
 means Steam was fine, versus `conditions not met`, which means it was not.
 
+**The game download stops, or says "Not enough free space"**
+
+The launcher needs room for the finished game (about 22 GB) plus a little
+for the file being unpacked; the dialog and the error name how much more you
+need. Free the space or pick another folder, then press Resume. For "Couldn't
+read the download list" or "Couldn't download ...", the launcher could not reach
+`dl.tc-stormrunners.xyz`: check your connection, and that a firewall, VPN, DNS
+filter or school/work network is not blocking that address. It retries a
+few times by itself and keeps what it already downloaded, so pressing Resume
+later costs nothing. Details are in `launcher.log`.
+
 **"Game files changed" when pressing Play**
 
 The launcher won't start the game while the game's pak folders hold a pak it
 doesn't know (one that is neither part of the game nor installed by a mod), or
 while a game file is changed or missing. The dialog lists each file. Remove the
-unknown ones; for a changed or missing game file, restore it from your copy of
-the game. Paks under `Prospect/Saved/Paks` in your local app data are always
+unknown ones; for a changed or missing game file, use Settings, Game, Verify & repair
+game files (or restore it from your copy of the game). Paks under `Prospect/Saved/Paks` in your local app data are always
 listed: nothing legitimate goes there. A `Couldn't read:` line means the
 launcher was not allowed to open that file or folder; check its permissions,
 or whether another program (an antivirus scan) has it open, then try again.
@@ -251,8 +300,10 @@ The folder you picked is the game, but `Prospect-Win64-Shipping.exe` is gone
 from `Prospect/Binaries/Win64`. On launcher 1.2.2 and older this happens when a
 mod that brings its own exe is removed, for example after switching to a
 server that does not offer it; an antivirus can also remove an edited exe.
-Reinstall the game files (or copy the exe back from another copy of the game),
-then press Play. Newer launchers keep the original exe when a mod replaces it
+Press **Repair game** on the launcher's card, or use Settings, Game,
+**Verify & repair game files**; it downloads the exe again, then press Play. If
+the repair cannot reach the download server, reinstall the game files or copy
+the exe back from another copy of the game instead. Newer launchers keep the original exe when a mod replaces it
 and put it back when the mod is removed.
 
 **A controller does nothing, or acts twice**
