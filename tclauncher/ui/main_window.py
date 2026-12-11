@@ -55,6 +55,7 @@ from .install_dialog import InstallDialog
 from .settings_overlay import SettingsOverlay
 from .settings_sections import LOCK_NOTE, LOCK_NOTE_DOWNLOAD
 from .theme import STATUS_COLORS, SURFACE_HI, TEXT, TEXT_DIM
+from .welcome import DiscordWelcome, should_show_welcome
 from .workers import run_worker
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,11 @@ class MainWindow(QMainWindow):
         self.game_notice.hide()
         root.addWidget(self.game_notice)
 
+        # One-time Discord invitation; the settings overlay stacks above it.
+        self.welcome_card = DiscordWelcome(self.config)
+        self.welcome_card.setVisible(should_show_welcome(self.config))
+        root.addWidget(self.welcome_card)
+
         # Game download progress, over the status line
         bar_row = QHBoxLayout()
         bar_row.addStretch()
@@ -508,6 +514,8 @@ class MainWindow(QMainWindow):
         game_dir_ok = self.config.has_valid_game_dir()
         self._primary_action = primary_action(state, game_dir_ok)
         self.game_notice.setVisible(not game_dir_ok)
+        if not game_dir_ok:
+            self.welcome_card.hide()  # never beside the notice; only ever hidden here
         self._refresh_notice()
         self.account_title.setText(account_title(state, self.config.steam_name))
         addr = self.config.server_discovery_addr
@@ -923,6 +931,8 @@ class MainWindow(QMainWindow):
                 else "Game files are fine"
         else:
             text = "Game installed"
+            if should_show_welcome(self.config):
+                self.welcome_card.show()
         self._show_download_message(text, "online")
 
     def _show_download_message(self, text: str, state: str):

@@ -878,3 +878,52 @@ def test_repair_request_goes_through_the_guards(window, monkeypatch):
     win.overlay.repair_requested.emit()
     win.overlay.repair_requested.emit()  # a download is now running
     assert len(fake.started) == 1
+
+
+# --- Discord welcome card ---
+
+def test_window_shows_card_on_startup(window):
+    win = window()
+    assert win.welcome_card.isVisible()
+
+
+def test_window_hides_card_when_already_shown(window):
+    def prep(config, tmp_path):
+        config.discord_welcome_shown = True
+    assert not window(prep).welcome_card.isVisible()
+
+
+def test_window_card_dismiss_hides_it(window):
+    win = window()
+    win.welcome_card.btn_later.click()
+    assert not win.welcome_card.isVisible()
+    assert win.config.discord_welcome_shown
+
+
+def test_card_shown_after_install_only(window):
+    def prep(config, tmp_path):
+        config.discord_welcome_shown = True
+    win = window(prep)
+    win.config.discord_welcome_shown = False
+    win._download_mode = "repair"
+    win._on_download_succeeded(type("R", (), {"files_fixed": 0})())
+    assert not win.welcome_card.isVisible()
+    win._download_mode = "install"
+    win._on_download_succeeded(type("R", (), {"files_fixed": 0})())
+    assert win.welcome_card.isVisible()
+
+
+def test_settings_overlay_stacks_above_card(window):
+    win = window()
+    children = win.centralWidget().children()
+    assert children.index(win.overlay) > children.index(win.welcome_card)
+
+
+
+def test_card_hidden_when_game_dir_becomes_invalid(window):
+    win = window()
+    assert win.welcome_card.isVisible()
+    win.config.game_dir = ""
+    win._refresh_account_ui()
+    assert not win.welcome_card.isVisible()
+    assert win.game_notice.isVisible()

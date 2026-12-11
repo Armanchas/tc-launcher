@@ -192,6 +192,21 @@ QFrame#banner {{
     border: 1px solid rgba(241, 196, 15, 90);
     border-radius: 10px;
 }}
+QFrame#welcomeCard {{
+    background-color: rgba(10, 16, 28, 200);
+    border: 1px solid rgba(0, 200, 255, 90);
+    border-radius: 10px;
+}}
+QLabel#welcomeTitle {{
+    font-size: 16px;
+    font-weight: 600;
+}}
+/* Same pill rule as the banner's button: radius is half of its fixed 32px. */
+QFrame#welcomeCard QPushButton#primary {{
+    border-radius: 16px;
+    padding: 0 18px;
+    font-size: 13px;
+}}
 QPushButton#chip {{
     background-color: rgba(5, 8, 15, 205);
     border: 1px solid rgba(255, 255, 255, 30);
