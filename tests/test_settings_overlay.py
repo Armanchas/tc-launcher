@@ -234,12 +234,22 @@ def test_game_folder_without_the_game_is_refused_inline(make, config, tmp_path):
     assert _saved(config).game_dir == before
 
 
-def test_game_folder_missing_its_exe_says_so(make, config, tmp_path):
+def test_settings_field_saves_folder_without_exe_with_note(make, config, tmp_path):
     overlay = make()
-    before = config.game_dir
-    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "broken", with_exe=False))
-    assert _saved(config).game_dir == before
-    assert "exe is missing" in overlay.game.game_dir_error.text()
+    overlay.open_section("game")
+    target = _game_folder(tmp_path / "broken", with_exe=False)
+    _type(overlay.game.game_dir_edit, target)
+    assert _saved(config).game_dir == target
+    note = overlay.game.game_dir_note
+    assert not note.isHidden()
+    assert note.objectName() == "dim"
+    assert note.text() == ("The game's exe is missing in this folder. Use Repair game "
+                           "on the main screen to download it again.")
+    assert overlay.game.game_dir_error.isHidden()
+    assert overlay.game.repair_button.isEnabled()
+    # A normal folder hides the note again.
+    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "good"))
+    assert note.isHidden()
 
 
 def test_game_folder_parent_of_release_is_refused(make, config, tmp_path):
@@ -691,3 +701,20 @@ def test_repair_button_follows_the_game_folder_field(make, config, tmp_path):
     assert not overlay.game.repair_button.isEnabled()
     _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "elsewhere"))
     assert overlay.game.repair_button.isEnabled()
+
+
+def test_partial_install_note_does_not_claim_the_exe_is_missing(make, config, tmp_path):
+    from tclauncher.config import DOWNLOAD_STAGING_DIR, INSTALL_MARKER
+    overlay = make()
+    overlay.open_section("game")
+    target = _game_folder(tmp_path / "half")  # exe present
+    marker = tmp_path / "half" / DOWNLOAD_STAGING_DIR / INSTALL_MARKER
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    _type(overlay.game.game_dir_edit, target)
+    assert _saved(config).game_dir == target
+    note = overlay.game.game_dir_note
+    assert not note.isHidden()
+    assert note.text() == ("The game download in this folder isn't finished. "
+                           "Use Resume download on the main screen.")
+    assert "exe is missing" not in note.text()

@@ -47,23 +47,25 @@ def test_notice_hidden_and_text_back_once_the_exe_returns(window):
     assert not win.game_notice.isVisible()
 
 
-def test_locate_refusal_names_the_missing_exe(window, tmp_path, monkeypatch):
+def test_locate_accepts_folder_without_exe(window, tmp_path, monkeypatch):
     win = window()
     picked = tmp_path / "other-install"
     (picked / "Prospect").mkdir(parents=True)
     monkeypatch.setattr(main_window.QFileDialog, "getExistingDirectory",
                         lambda *a, **k: str(picked))
-    shown = []
-    monkeypatch.setattr(main_window.QMessageBox, "warning",
-                        lambda parent, title, text: shown.append((title, text)))
-    before = win.config.game_dir
+
+    def fail(*a, **k):
+        raise AssertionError("no warning box expected")
+    monkeypatch.setattr(main_window.QMessageBox, "warning", fail)
     win.locate_game_files()
-    assert win.config.game_dir == before
-    assert shown and shown[0][0] == "Game exe missing"
-    assert "Repair game" in shown[0][1]
+    assert win.config.game_dir == str(picked)
+    assert win.game_notice.isVisible()
+    assert win.game_notice_text.text() == main_window.NOTICE_EXE_MISSING
+    assert main_window.download_label(win.config.game_dir) == "Repair game"
+    assert "Repair game" in win.btn_download.text()
 
 
-def test_locate_refusal_for_an_unrelated_folder_is_unchanged(window, tmp_path, monkeypatch):
+def test_locate_still_refuses_non_game_folder(window, tmp_path, monkeypatch):
     win = window()
     picked = tmp_path / "photos"
     picked.mkdir()

@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..community import (NAMES_SHOWN, MatchRow, count_label, is_ongoing, player_line,
                          relative_time, summarize_all)
-from ..config import DISCORD_INVITE, ConfigManager, is_game_dir, is_game_without_exe
+from ..config import DISCORD_INVITE, ConfigManager, is_game_dir, is_game_without_exe, is_partial_install
 from ..desktop import open_url
 from ..mods import Mod, ModManager, ModStatus
 from ..platforms import IS_WINDOWS
@@ -52,9 +52,10 @@ from .workers import run_worker
 # The Game folder field's inline errors; the folder is not saved.
 GAME_DIR_NOT_GAME = ("That folder doesn't contain the game. Pick the folder usually "
                      "named 'Release', the one holding Prospect/. Not saved.")
-GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing — a mod or "
-                        "your antivirus may have removed it. Use Repair game on the main screen to download it again. "
-                        "Not saved.")
+GAME_DIR_EXE_MISSING = ("The game's exe is missing in this folder. Use Repair game on the "
+                        "main screen to download it again.")
+GAME_DIR_PARTIAL = ("The game download in this folder isn't finished. "
+                    "Use Resume download on the main screen.")
 
 LOCK_NOTE = "Close the game to change this"
 LOCK_NOTE_DOWNLOAD = "Finish or cancel the download to change this"
@@ -166,7 +167,13 @@ class GameSection(Section):
         self.game_dir_edit.editingFinished.connect(self._commit_game_dir)
         row, self.game_dir_browse = _browse_row(self, self.game_dir_edit, True, self._commit_game_dir)
         self.game_dir_error = _error_label()
+        # Informational, not an error: the folder is saved (Repair game fixes it).
+        self.game_dir_note = QLabel(GAME_DIR_EXE_MISSING)
+        self.game_dir_note.setObjectName("dim")
+        self.game_dir_note.setWordWrap(True)
+        self.game_dir_note.hide()
         self.field("Game folder", row, self.game_dir_error)
+        self._layout.addWidget(self.game_dir_note)
 
         self.repair_button = QPushButton("Verify & repair game files")
         self.repair_button.clicked.connect(self.repair_requested.emit)
@@ -210,8 +217,13 @@ class GameSection(Section):
         self.finish()
 
     def _refresh_repair(self):
-        """Repair needs a game folder and an unlocked section."""
+        """Repair needs a game folder and an unlocked section; the note tells
+        the saved folder lacks its exe."""
         self.repair_button.setEnabled(bool(self.config.game_dir) and not self._locked)
+        folder = self.config.game_dir
+        self.game_dir_note.setText(
+            GAME_DIR_PARTIAL if is_partial_install(folder) else GAME_DIR_EXE_MISSING)
+        self.game_dir_note.setVisible(is_game_without_exe(folder))
 
     def set_locked(self, locked: bool, note: str = LOCK_NOTE):
         super().set_locked(locked, note)
@@ -233,9 +245,8 @@ class GameSection(Section):
         if not self.game_dir_edit.isModified():
             return
         value = self.game_dir_edit.text().strip()
-        if value and not is_game_dir(value):
-            self.game_dir_error.setText(
-                GAME_DIR_EXE_MISSING if is_game_without_exe(value) else GAME_DIR_NOT_GAME)
+        if value and not is_game_dir(value) and not is_game_without_exe(value):
+            self.game_dir_error.setText(GAME_DIR_NOT_GAME)
             self.game_dir_error.show()
             return
         self.game_dir_error.hide()

@@ -80,12 +80,6 @@ DOWNLOAD_PAUSED = "Download paused — resume any time"
 #: A download's closing message (installed, paused...) stays this long before
 #: the population poll may take the status line back.
 DOWNLOAD_MESSAGE_MS = 10_000
-LOCATE_EXE_MISSING = (
-    "That folder holds The Cycle, but "
-    "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe is missing — a mod or "
-    "your antivirus may have removed it.\n\n"
-    "Use Repair game to download it again, or pick another folder.")
-
 
 #: The player count refreshes this often while the game runs (5 s otherwise).
 PLAYING_POLL_SECONDS = 60
@@ -954,12 +948,10 @@ class MainWindow(QMainWindow):
             return
         previous = self.config.game_dir
         self.config.game_dir = path
-        if not self.config.has_valid_game_dir():
-            exe_missing = self.config.game_exe_missing()
+        # A folder that is the game minus its exe is accepted: the card offers
+        # Repair game for it.
+        if not (self.config.has_valid_game_dir() or self.config.game_exe_missing()):
             self.config.game_dir = previous
-            if exe_missing:
-                QMessageBox.warning(self, "Game exe missing", LOCATE_EXE_MISSING)
-                return
             QMessageBox.warning(
                 self, "The Cycle not found",
                 "That folder does not contain The Cycle game files.\n\n"
