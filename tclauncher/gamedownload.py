@@ -6,10 +6,14 @@ written under the game folder -- so `parse_manifest` is strict.
 
 from __future__ import annotations
 
+import collections
+import logging
 import os
 import re
 import shutil
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import quote, urljoin
@@ -17,14 +21,21 @@ from urllib.parse import quote, urljoin
 import requests
 
 import xxhash
+import zstandard
+from requests.adapters import HTTPAdapter
 
 from . import mods
 from .backend import USER_AGENT
-from .config import is_game_dir, is_partial_install
+from .config import DOWNLOAD_STAGING_DIR, is_game_dir, is_partial_install
 
 MANIFEST_FORMAT = 1
 CONCURRENCY = 4
 HASH_CHUNK = 4 * 1024 * 1024
+DOWNLOAD_CHUNK = 1024 * 1024
+RETRY_DELAYS: tuple[float, ...] = (1, 2, 4)
+HTTP_TIMEOUT = (5, 30)  # connect, read
+PROGRESS_INTERVAL = 0.1
+SPEED_WINDOW = 5.0
 _HASH_RE = re.compile(r"[0-9a-f]{32}")
 
 
@@ -246,3 +257,304 @@ def resolve_install_dir(path: str) -> str:
     if empty or is_partial_install(path) or is_game_dir(path):
         return path
     return os.path.join(path, "The Cycle")
+
+
+# --- the downloader ---------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+
+class DownloadError(Exception):
+    """A file could not be downloaded or placed; the message names it."""
+
+
+class _Retry(Exception):
+    """A network-shaped failure: retry the file, resuming its part."""
+
+
+class _Stopped(Exception):
+    """Another file failed; this worker gave up between chunks."""
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning("could not remove %s: %s", path, e)
+
+
+def _part_path(game_dir: str, entry: FileEntry) -> str:
+    return os.path.join(game_dir, DOWNLOAD_STAGING_DIR, *entry.path.split("/")) + ".zst.part"
+
+
+def _part_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _decompress(part: str, tmp: str, entry: FileEntry, check: Callable[[], None]) -> bool:
+    """Decompress `part` into `tmp`; True when size and hash match `entry`.
+    Raises zstandard.ZstdError on a broken object, OSError on a write failure."""
+    h = xxhash.xxh128()
+    n = 0
+    with open(part, "rb") as src, open(tmp, "wb") as out:
+        with zstandard.ZstdDecompressor().stream_reader(
+                src, read_across_frames=True, closefd=False) as reader:
+            while chunk := reader.read(DOWNLOAD_CHUNK):
+                check()
+                n += len(chunk)
+                if n > entry.size:
+                    return False
+                h.update(chunk)
+                out.write(chunk)
+    return n == entry.size and h.hexdigest() == entry.xxh128
+
+
+class _Tracker:
+    """Thread-safe progress over compressed bytes, throttled to ~10 per second."""
+
+    def __init__(self, total: int, done: int, on_progress: Callable[[Progress], None]):
+        self._lock = threading.Lock()
+        self._on_progress = on_progress
+        self.total = total
+        self.done = done
+        self._downloaded = 0  # only grows; the speed is measured on it
+        self._samples: collections.deque[tuple[float, int]] = collections.deque()
+        self._last: float | None = None
+
+    def add(self, n: int) -> None:
+        with self._lock:
+            self.done += n
+            if n <= 0:  # a part dropped or restarted: shown with the next chunk
+                return
+            self._downloaded += n
+            now = time.monotonic()
+            if self._last is not None and now - self._last < PROGRESS_INTERVAL:
+                return
+            snapshot = self._snapshot(now)
+        self._on_progress(snapshot)  # never under the lock
+
+    def finish(self) -> None:
+        with self._lock:
+            self.done = self.total
+            snapshot = self._snapshot(time.monotonic())
+        self._on_progress(snapshot)
+
+    def _snapshot(self, now: float) -> Progress:
+        self._last = now
+        self._samples.append((now, self._downloaded))
+        while len(self._samples) > 1 and now - self._samples[1][0] >= SPEED_WINDOW:
+            self._samples.popleft()
+        t0, d0 = self._samples[0]
+        speed = (self._downloaded - d0) / (now - t0) if now > t0 else 0.0
+        done = max(0, min(self.done, self.total))
+        return Progress("downloading", done, self.total, speed)
+
+
+class _Run:
+    def __init__(self, manifest: Manifest, game_dir: str, session: requests.Session,
+                 cancel: threading.Event, tracker: _Tracker):
+        self.manifest = manifest
+        self.game_dir = game_dir
+        self.session = session
+        self.cancel = cancel
+        self.stop = threading.Event()
+        self.tracker = tracker
+
+    def check(self) -> None:
+        if self.cancel.is_set():
+            raise Cancelled()
+        if self.stop.is_set():
+            raise _Stopped()
+
+    def wait(self, delay: float) -> None:
+        """Back off for `delay`, waking at once on cancel or another job's failure."""
+        end = time.monotonic() + delay
+        while not self.stop.is_set():
+            left = end - time.monotonic()
+            if left <= 0 or self.cancel.wait(min(left, 0.05)):
+                return
+
+    def job(self, job: FileJob) -> None:
+        try:
+            self._job(job)
+        except BaseException:
+            self.stop.set()  # before the pool starts the next queued job
+            raise
+
+    def _job(self, job: FileJob) -> None:
+        entry, name = job.entry, job.entry.path
+        part = _part_path(self.game_dir, entry)
+        tmp = job.dest + ".tctmp"
+        attempts = 0
+        retried_corrupt = False
+        while True:
+            self.check()
+            before = _part_size(part)
+            try:
+                self._fetch(entry, part)
+            except (_Retry, requests.RequestException) as e:
+                if _part_size(part) > before:
+                    attempts = 0  # the budget is per stall, not per file
+                if attempts >= len(RETRY_DELAYS):
+                    reason = str(e) if isinstance(e, _Retry) else "network error"
+                    logger.warning("download of %s failed: %r", name, e)
+                    raise DownloadError(
+                        f"Couldn't download {name} ({reason}). "
+                        "Check your connection and try again.") from e
+                logger.info("download of %s interrupted (%r); retrying", name, e)
+                self.wait(RETRY_DELAYS[attempts])
+                attempts += 1
+                continue
+            except OSError as e:
+                raise DownloadError(f"Couldn't write {name}: {e.strerror or e}") from e
+
+            if self._place(entry, part, tmp, job.dest):
+                _remove(part)
+                return
+            _remove(part)
+            self.tracker.add(-entry.zsize)
+            if retried_corrupt:
+                raise DownloadError(
+                    f"{name} failed its check after downloading twice. "
+                    "Try again later.")
+            logger.warning("%s failed its check after download; retrying from zero", name)
+            retried_corrupt = True
+
+    def _drop_part(self, part: str, have: int) -> None:
+        _remove(part)
+        self.tracker.add(-have)
+
+    def _fetch(self, entry: FileEntry, part: str) -> None:
+        """Bring the part to `entry.zsize` bytes, resuming what is on disk."""
+        name = entry.path
+        have = _part_size(part)
+        if have > entry.zsize:  # never counted in progress
+            _remove(part)
+            have = 0
+        headers = {"User-Agent": USER_AGENT}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        with self.session.get(self.manifest.object_url(entry), headers=headers,
+                              stream=True, timeout=HTTP_TIMEOUT) as resp:
+            status = resp.status_code
+            if status == 416:
+                if have == entry.zsize:
+                    return
+                self._drop_part(part, have)
+                raise _Retry("the server's copy changed")
+            if status == 404:
+                raise DownloadError(f"{name} isn't on the download server.")
+            if status in (401, 403):
+                raise DownloadError(
+                    f"The download server refused {name} (HTTP {status}).")
+            if 400 <= status < 500 and status not in (408, 429):
+                raise DownloadError(f"Download of {name} failed (HTTP {status}).")
+            if status == 206 and have and _range_start(resp) == have:
+                mode = "ab"
+            elif status == 200:
+                self.tracker.add(-have)
+                have = 0
+                mode = "wb"
+            elif status == 206:
+                self._drop_part(part, have)
+                raise _Retry("the server answered a range we didn't ask for")
+            else:
+                raise _Retry(f"HTTP {status}")
+
+            os.makedirs(os.path.dirname(part), exist_ok=True)
+            overflow = False
+            with open(part, mode) as f:
+                for chunk in resp.iter_content(DOWNLOAD_CHUNK):
+                    self.check()
+                    if not chunk:
+                        continue
+                    if have + len(chunk) > entry.zsize:
+                        overflow = True
+                        break
+                    f.write(chunk)
+                    have += len(chunk)
+                    self.tracker.add(len(chunk))
+        if overflow:
+            self._drop_part(part, have)
+            raise _Retry("the server sent more than expected")
+        if have != entry.zsize:
+            raise _Retry("the download was cut short")
+
+    def _place(self, entry: FileEntry, part: str, tmp: str, dest: str) -> bool:
+        """Decompress and verify into `tmp`, then move it over `dest`.
+        False on a hash/size mismatch or a broken object (tmp removed)."""
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            ok = _decompress(part, tmp, entry, self.check)
+            if ok:
+                os.replace(tmp, dest)
+                return True
+        except zstandard.ZstdError as e:
+            logger.warning("%s: broken compressed object: %s", entry.path, e)
+            ok = False
+        except OSError as e:
+            _remove(tmp)
+            raise DownloadError(f"Couldn't write {entry.path}: {e.strerror or e}") from e
+        except BaseException:
+            _remove(tmp)
+            raise
+        _remove(tmp)
+        return ok
+
+
+def _range_start(resp: requests.Response) -> int | None:
+    m = re.match(r"bytes (\d+)-", resp.headers.get("Content-Range", ""))
+    return int(m.group(1)) if m else None
+
+
+def run_jobs(manifest: Manifest, jobs: list[FileJob], game_dir: str,
+             on_progress: Callable[[Progress], None], cancel: threading.Event,
+             session: requests.Session | None = None,
+             concurrency: int = CONCURRENCY) -> None:
+    """Download, verify and place every job. Raises Cancelled or DownloadError;
+    returns once every file is in place. Parts are kept for the next run.
+
+    `on_progress` is called from worker threads (never under a lock), at most
+    ~10 times a second, and once with done == total on success. An exception
+    it raises inside a job is reported as a DownloadError; one raised by the
+    final call propagates as-is."""
+    own = session is None
+    if session is None:
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_maxsize=max(1, concurrency))
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+    try:
+        initial = 0
+        for j in jobs:
+            have = _part_size(_part_path(game_dir, j.entry))
+            if have <= j.entry.zsize:
+                initial += have
+        tracker = _Tracker(sum(j.entry.zsize for j in jobs), initial, on_progress)
+        run = _Run(manifest, game_dir, session, cancel, tracker)
+        errors: list[BaseException] = []
+        with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+            futures = [pool.submit(run.job, j) for j in jobs]
+            for fut in as_completed(futures):
+                e = fut.exception()
+                if e is not None:
+                    run.stop.set()
+                    errors.append(e)
+        if cancel.is_set():
+            raise Cancelled()
+        real = [e for e in errors if not isinstance(e, _Stopped)]
+        if real:
+            e = real[0]
+            if isinstance(e, (DownloadError, Cancelled)):
+                raise e
+            logger.error("unexpected download failure", exc_info=e)
+            raise DownloadError(f"Download failed: {e}") from e
+        tracker.finish()
+    finally:
+        if own:
+            session.close()

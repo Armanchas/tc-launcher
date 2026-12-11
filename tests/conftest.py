@@ -23,7 +23,8 @@ class _HttpServer:
     def __init__(self):
         self.files: dict[str, bytes] = {}
         self.ignore_range = False
-        self.cut_after: dict[str, int] = {}
+        self.cut_after: dict[str, int | list[int]] = {}
+        self.statuses: dict[str, list[int]] = {}
         self.requests: list[tuple[str, dict]] = []
         self.url = ""
 
@@ -32,7 +33,9 @@ class _HttpServer:
 def http_server():
     """Local file server with Range support. `files` maps a URL path
     ("/a/b") to bytes; `ignore_range` always answers 200 + full body;
-    `cut_after[path]` sends that many bytes then drops the connection (once)."""
+    `cut_after[path]` sends that many bytes then drops the connection (once;
+    a list cuts once per element, in order); `statuses[path]` answers the next
+    requests with those HTTP statuses and an empty body, one per request."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -49,6 +52,12 @@ def http_server():
 
             path = unquote(self.path.split("?", 1)[0])
             state.requests.append((path, dict(self.headers)))
+            queued = state.statuses.get(path)
+            if queued:
+                self.send_response(queued.pop(0))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = state.files.get(path)
             if body is None:
                 self.send_response(404)
@@ -73,7 +82,11 @@ def http_server():
             chunk = body[start:]
             self.send_header("Content-Length", str(len(chunk)))
             self.end_headers()
-            cut = state.cut_after.pop(path, None)
+            cut = state.cut_after.get(path)
+            if isinstance(cut, list):
+                cut = cut.pop(0) if cut else None
+            else:
+                state.cut_after.pop(path, None)
             if cut is not None:
                 self.wfile.write(chunk[:cut])
                 self.wfile.flush()
