@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QDialog,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -21,7 +23,13 @@ from PySide6.QtWidgets import (
 
 from ..auth import LaunchAuth, SessionCheck, SessionKeepAlive, SessionManager
 from ..backend import BackendClient, ServerDiscoveryStatus
-from ..config import LAUNCHER_USERDIR, PROTOCOL_VERSION, ConfigManager
+from ..config import (
+    LAUNCHER_USERDIR,
+    PROTOCOL_VERSION,
+    ConfigManager,
+    is_game_without_exe,
+    is_partial_install,
+)
 from ..desktop import open_path
 from ..gamefiles import check_game_files, describe
 from ..avatar import resolve_avatar, valid_steam_id
@@ -42,7 +50,10 @@ from ..updater import (
 from ..version import APP_VERSION
 from . import icons
 from .background import ArtBackground
+from .game_download import DownloadController, format_progress
+from .install_dialog import InstallDialog
 from .settings_overlay import SettingsOverlay
+from .settings_sections import LOCK_NOTE, LOCK_NOTE_DOWNLOAD
 from .theme import STATUS_COLORS, SURFACE_HI, TEXT, TEXT_DIM
 from .workers import run_worker
 
@@ -53,10 +64,21 @@ SIGNIN_UNREACHABLE = "Couldn't reach the sign-in server. Try again in a moment."
 MODS_NOT_CONFIRMED = "Couldn't confirm your mods with the server. Try again in a moment."
 MODS_UNAVAILABLE = "Couldn't get the mod list from the server. Try again in a moment."
 # The game-files notice. EXE_MISSING is for a folder that is the game minus its
-# exe (config.game_exe_missing): reinstalling is the fix, not locating.
-NOTICE_NOT_SET = "Game files not set — the install folder is usually named 'Release'"
+# exe (config.game_exe_missing): a repair downloads it again. PARTIAL is a
+# launcher download that has not finished (config.is_partial_install).
+NOTICE_NOT_SET = ("Game files not found — download the game or locate an existing "
+                  "install (usually a folder named 'Release')")
 NOTICE_EXE_MISSING = ("The game's exe is missing — a mod or your antivirus may have "
-                      "removed it. Reinstall the game files, or pick another folder.")
+                      "removed it. Repair downloads it again.")
+NOTICE_PARTIAL = "The game download isn't finished yet."
+DOWNLOAD_QUIT_QUESTION = ("The game is still downloading. You can resume it next time "
+                          "you open the launcher. Quit anyway?")
+UPDATE_DURING_DOWNLOAD = ("Pause or finish the game download first — the launcher has to "
+                          "restart to finish the update.")
+DOWNLOAD_PAUSED = "Download paused — resume any time"
+#: A download's closing message (installed, paused...) stays this long before
+#: the population poll may take the status line back.
+DOWNLOAD_MESSAGE_MS = 10_000
 LOCATE_EXE_MISSING = (
     "That folder holds The Cycle, but "
     "Prospect/Binaries/Win64/Prospect-Win64-Shipping.exe is missing — a mod or "
@@ -122,14 +144,24 @@ def placeholder_avatar(name: str, size: int) -> QPixmap:
 
 
 def primary_action(account_state: str, game_dir_ok: bool) -> str:
-    """What the primary button does: 'login', 'locate' or 'play'.
+    """What the primary button does: 'login', 'download' or 'play'.
 
     Logging in never requires game files, so a missing game directory only
     changes the action once the user is signed in and would otherwise Play.
     """
     if account_state != "signed_in":
         return "login"
-    return "play" if game_dir_ok else "locate"
+    return "play" if game_dir_ok else "download"
+
+
+def download_label(game_dir: str) -> str:
+    """The download button's text for the configured folder. A partial
+    download comes first: it may already hold Prospect/ without the exe."""
+    if is_partial_install(game_dir):
+        return "Resume download"
+    if is_game_without_exe(game_dir):
+        return "Repair game"
+    return "Download game"
 
 
 class MainWindow(QMainWindow):
@@ -159,6 +191,13 @@ class MainWindow(QMainWindow):
         self._server_online = False
         self._status_hold = False
         self._update_info = None
+        self._download_mode = ""
+        self._download_cancelling = False
+        self._download_line_state = ""
+        self._notice_checked = False
+        self._updating = False
+        self.download = None
+        self._use_download_controller(DownloadController(self))
 
         self.setWindowTitle("The Cycle Launcher")
         self.setMinimumSize(860, 500)
@@ -239,8 +278,27 @@ class MainWindow(QMainWindow):
         self.btn_locate.setCursor(Qt.PointingHandCursor)
         self.btn_locate.clicked.connect(self.locate_game_files)
         notice_layout.addWidget(self.btn_locate)
+        self.btn_download = QPushButton("Download game")
+        self.btn_download.setObjectName("primary")
+        # A pill: theme.py's banner rule radius is exactly half of this.
+        self.btn_download.setFixedHeight(32)
+        self.btn_download.setCursor(Qt.PointingHandCursor)
+        self.btn_download.clicked.connect(self.start_download)
+        notice_layout.addWidget(self.btn_download)
         self.game_notice.hide()
         root.addWidget(self.game_notice)
+
+        # Game download progress, over the status line
+        bar_row = QHBoxLayout()
+        bar_row.addStretch()
+        self.download_bar = QProgressBar()
+        self.download_bar.setObjectName("downloadBar")
+        self.download_bar.setRange(0, 1000)
+        self.download_bar.setTextVisible(False)
+        self.download_bar.setFixedSize(420, 8)
+        self.download_bar.hide()
+        bar_row.addWidget(self.download_bar)
+        root.addLayout(bar_row)
 
         # Transient status, right-aligned over the Play button
         status_row = QHBoxLayout()
@@ -433,13 +491,23 @@ class MainWindow(QMainWindow):
             return "expired"
         return "signed_out"
 
+    def _refresh_notice(self):
+        game_dir = self.config.game_dir
+        if is_partial_install(game_dir):
+            text = NOTICE_PARTIAL
+        elif is_game_without_exe(game_dir):
+            text = NOTICE_EXE_MISSING
+        else:
+            text = NOTICE_NOT_SET
+        self.game_notice_text.setText(text)
+        self.btn_download.setText(download_label(game_dir))
+
     def _refresh_account_ui(self):
         state = self._account_state()
         game_dir_ok = self.config.has_valid_game_dir()
         self._primary_action = primary_action(state, game_dir_ok)
         self.game_notice.setVisible(not game_dir_ok)
-        self.game_notice_text.setText(
-            NOTICE_EXE_MISSING if self.config.game_exe_missing() else NOTICE_NOT_SET)
+        self._refresh_notice()
         self.account_title.setText(account_title(state, self.config.steam_name))
         addr = self.config.server_discovery_addr
         self.account_server.setText((urlparse(addr).netloc or addr) if addr else "No server selected")
@@ -448,7 +516,7 @@ class MainWindow(QMainWindow):
             self._logged_in = True
             self.btn_logout.show()
             self.btn_play.setText("Play" if self._primary_action == "play"
-                                  else "Locate game files…")
+                                  else download_label(self.config.game_dir))
         else:
             self._logged_in = False
             self.btn_logout.hide()
@@ -488,9 +556,21 @@ class MainWindow(QMainWindow):
             self._poll_status()
 
     def closeEvent(self, event):
-        """While an OIDC game session is kept alive, closing the launcher would
+        """A download in progress asks first; quitting pauses it (the parts
+        on disk resume next time).
+
+        While an OIDC game session is kept alive, closing the launcher would
         let the server session lapse 60 s later -- before a slow-starting game
         signs in, or before it signs in again. Offer to minimise instead."""
+        if self.download.is_running():
+            answer = QMessageBox.question(
+                self, "Game still downloading", DOWNLOAD_QUIT_QUESTION,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.download.cancel()
         if self._keepalive is not None and self._keepalive.is_running():
             answer = QMessageBox.question(
                 self, "Game still running",
@@ -532,11 +612,13 @@ class MainWindow(QMainWindow):
             self.chip_online.setText(text)
             icons.apply(self.chip_online, icons.DOT, color, CHIP_DOT_SIZE, filled=True)
             self.chip_online.setStyleSheet(f"QPushButton#chip {{ border-left: 3px solid {color}; }}")
-            if not self.runner.is_running():  # "Game running…" stays up during play
+            # "Game running…" and download progress stay up.
+            if not self.runner.is_running() and not self.download.is_running():
                 self.status_line.hide()
         else:
             self.status_line.setText(text)
             self.status_line.setStyleSheet(f"border-left: 3px solid {color};")
+            self._download_line_state = ""  # _show_line's cached colour is stale
             self.status_line.show()
         self._server_online = state == "online"
         self._update_primary_enabled()
@@ -544,18 +626,28 @@ class MainWindow(QMainWindow):
 
     def _update_primary_enabled(self):
         running = self.runner.is_running()
+        downloading = self.download.is_running()
         # The lock-while-playing rule (spec): risky settings and Log out wait
-        # until the game has closed.
-        self.overlay.set_game_running(running)
-        self.btn_logout.setEnabled(not running)
+        # until the game has closed -- or the download has finished, which
+        # writes into the game folder.
+        self.overlay.set_game_running(
+            running or downloading,
+            LOCK_NOTE_DOWNLOAD if downloading and not running else LOCK_NOTE)
+        self.btn_logout.setEnabled(not (running or downloading))
+        self.btn_download.setEnabled(not (running or downloading or self._updating))
+        self.btn_locate.setEnabled(not (running or downloading))
         if running:
             self.btn_play.setText("Stop game")
             self.btn_play.setEnabled(True)
             return
+        if downloading:
+            self.btn_play.setText("Cancel download")
+            self.btn_play.setEnabled(not self._download_cancelling)
+            return
         action = getattr(self, "_primary_action", "login")
-        if action == "locate":
-            # Picking a folder needs neither a server nor a session.
-            self.btn_play.setEnabled(True)
+        if action == "download":
+            # Downloading needs neither a server nor a session.
+            self.btn_play.setEnabled(not self._updating)
         elif action == "play":
             # Not mid mod-install: preflight's load_mods() would rewrite
             # mods.json under it.
@@ -627,6 +719,11 @@ class MainWindow(QMainWindow):
         info = self._update_info
         if info is None:
             return
+        if self.download.is_running():
+            # The update's status would fight the download's for the line,
+            # and quitting pauses the download.
+            QMessageBox.information(self, "Update launcher", UPDATE_DURING_DOWNLOAD)
+            return
         answer = QMessageBox.question(
             self, "Update launcher",
             f"Download and install version {info.version}?\n\n"
@@ -652,6 +749,10 @@ class MainWindow(QMainWindow):
         dest = staging_path(bundle)
         self.chip_update.setVisible(False)
         self.overlay.set_update_text(None)
+        # From here until quit or failure: no game download (quitting would
+        # pause it, and both want the status line).
+        self._updating = True
+        self._update_primary_enabled()
         self._status_hold = True
         self._set_status("Downloading update…", "waiting")
         run_worker(download, info.url, dest,
@@ -684,6 +785,8 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def _update_failed(self, message: str):
+        self._updating = False
+        self._update_primary_enabled()
         self._status_hold = False
         self.chip_update.setVisible(self._update_info is not None)
         QMessageBox.warning(self, "Update failed",
@@ -700,13 +803,123 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.Yes:
                 self.runner.stop()
             return
+        if self.download.is_running():
+            # Nothing is lost: the parts on disk resume next time.
+            self._download_cancelling = True
+            self.download.cancel()
+            self._show_line("Pausing download…", "waiting")
+            self._update_primary_enabled()
+            return
         action = getattr(self, "_primary_action", "login")
         if action == "login":
             self._start_login()
-        elif action == "locate":
-            self.locate_game_files()
+        elif action == "download":
+            self.start_download()
         else:
             self._start_play()
+
+    # --- game download ---
+
+    def _use_download_controller(self, controller):
+        """The DownloadController (tests swap in a fake)."""
+        self.download = controller
+        controller.progress.connect(self._on_download_progress)
+        controller.finished.connect(self._on_download_finished)
+
+    def start_download(self):
+        """Card or main button. A partial download resumes and a game missing
+        its exe is repaired in place; anything else asks where to install."""
+        if self.download.is_running() or self.runner.is_running() or self._updating:
+            return
+        game_dir = self.config.game_dir
+        if is_partial_install(game_dir):
+            self._begin_download("install", game_dir)
+            return
+        if is_game_without_exe(game_dir):
+            self._begin_download("repair", game_dir)
+            return
+        dialog = InstallDialog(self.config, self)
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            chosen = dialog.chosen_dir()
+        finally:
+            dialog.deleteLater()
+        self.config.game_dir = chosen
+        self.config.save()
+        self._begin_download("install", chosen)
+
+    def _begin_download(self, mode: str, game_dir: str):
+        try:
+            self.download.start(mode, game_dir, self.config.manifest_url())
+        except RuntimeError:
+            return  # already running
+        self._download_mode = mode
+        self._download_cancelling = False
+        self._notice_checked = False
+        self.download_bar.setValue(0)
+        self.download_bar.show()
+        # Held for the whole download: the 5 s poll must not take the line.
+        self._status_hold = True
+        self._show_line("Checking game files…" if mode == "repair" else "Starting download…",
+                        "waiting")
+        self._refresh_account_ui()
+
+    def _show_line(self, text: str, state: str):
+        """The status line alone. Download messages never touch
+        _server_online (that is the server's state, not ours) or the locks,
+        and restyle only when the colour changes: this runs ~10 times a second."""
+        if state != self._download_line_state:
+            color = STATUS_COLORS.get(state, STATUS_COLORS["offline"])
+            self.status_line.setStyleSheet(f"border-left: 3px solid {color};")
+            self._download_line_state = state
+        self.status_line.setText(text)
+        self.status_line.show()
+
+    def _on_download_progress(self, p):
+        if not self.download.is_running():
+            return  # a late report after finished
+        self.download_bar.setValue(int(1000 * p.done / p.total) if p.total else 0)
+        self._show_line(format_progress(p), "waiting")
+        if not self._notice_checked:
+            # The install marker appears once the task has started.
+            self._notice_checked = True
+            self._refresh_notice()
+
+    def _on_download_finished(self, result):
+        self.download_bar.hide()
+        self._download_cancelling = False
+        self._status_hold = False
+        self._refresh_account_ui()
+        if result.ok:
+            self._on_download_succeeded(result)
+        elif result.cancelled:
+            self._show_download_message(DOWNLOAD_PAUSED, "waiting")
+        else:
+            self._poll_status()
+            QMessageBox.warning(self, "Download failed", result.error)
+
+    def _on_download_succeeded(self, result):
+        """Everything shown after a good install or repair lives here."""
+        if self._download_mode == "repair":
+            n = result.files_fixed
+            text = (f"Repaired {n} file" if n == 1 else f"Repaired {n} files") if n \
+                else "Game files are fine"
+        else:
+            text = "Game installed"
+        self._show_download_message(text, "online")
+
+    def _show_download_message(self, text: str, state: str):
+        self._status_hold = True
+        self._show_line(text, state)
+
+        def release():
+            # Only our own message: a later one owns its hold.
+            if self._status_hold and self.status_line.text() == text \
+                    and not self.download.is_running():
+                self._release_status_hold()
+
+        QTimer.singleShot(DOWNLOAD_MESSAGE_MS, release)
 
     def locate_game_files(self):
         path = QFileDialog.getExistingDirectory(

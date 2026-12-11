@@ -57,6 +57,7 @@ GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing —
                         "Not saved.")
 
 LOCK_NOTE = "Close the game to change this"
+LOCK_NOTE_DOWNLOAD = "Finish or cancel the download to change this"
 GITHUB_URL = f"https://github.com/{DEFAULT_REPO}"
 WEBSITE_URL = "https://tc-stormrunners.xyz/"
 
@@ -109,8 +110,9 @@ class Section(QWidget):
         if error is not None:
             self._layout.addWidget(error)
 
-    def set_locked(self, locked: bool):
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
         self._locked = locked
+        self.lock_note.setText(note)
         for widget in self._lockables:
             widget.setEnabled(not locked)
         self.lock_note.setVisible(locked and bool(self._lockables))
@@ -509,8 +511,9 @@ class ModsSection(Section):
             self.list_layout.insertWidget(self.list_layout.count() - 1, row)
         self.lock_note.setVisible(self._locked and bool(self.buttons))
 
-    def set_locked(self, locked: bool):
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
         self._locked = locked
+        self.lock_note.setText(note)
         for button in self.buttons:
             button.setEnabled(not locked and not self._installing)
         self.lock_note.setVisible(locked and bool(self.buttons))

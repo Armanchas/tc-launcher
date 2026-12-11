@@ -25,6 +25,7 @@ from ..mods import ModManager
 from ..platforms import IS_WINDOWS
 from . import icons
 from .settings_sections import (
+    LOCK_NOTE,
     AboutSection,
     GameSection,
     ModsSection,
@@ -122,6 +123,7 @@ class SettingsOverlay(QWidget):
         self.mods.busy.connect(self._on_mods_busy)
         self._running = False
         self._installing = False
+        self._lock_note = LOCK_NOTE
         self.about.logs_requested.connect(self.open_logs_requested.emit)
         self.about.game_logs_requested.connect(self.open_game_logs_requested.emit)
         self.about.update_requested.connect(self.update_requested.emit)
@@ -159,10 +161,13 @@ class SettingsOverlay(QWidget):
         self.hide()
         self.closed.emit()
 
-    def set_game_running(self, running: bool) -> None:
+    def set_game_running(self, running: bool, note: str = LOCK_NOTE) -> None:
+        """Lock the risky settings. `note` says why: the game by default; a
+        game download locks them too."""
         self._running = running
+        self._lock_note = note
         for section in self._sections.values():
-            section.set_locked(running)
+            section.set_locked(running, note)
         self._lock_server()
 
     def _on_server_changed(self):
@@ -176,7 +181,8 @@ class SettingsOverlay(QWidget):
 
     def _lock_server(self):
         # A server change prunes the previous server's mods: never mid-install.
-        self.server.set_locked(self._running or self._installing)
+        self.server.set_locked(self._running or self._installing,
+                               self._lock_note if self._running else LOCK_NOTE)
 
     def set_update_text(self, text: str | None) -> None:
         self.about.set_update_text(text)

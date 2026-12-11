@@ -208,6 +208,16 @@ QPushButton#cog {{
     padding: 0;
 }}
 QPushButton#cog:hover {{ background-color: rgba(0, 194, 226, 80); }}
+/* The banner's download button: a smaller pill, radius exactly half of its
+   fixed 32px height (main_window.btn_download). */
+QFrame#banner QPushButton#primary {{
+    border-radius: 16px;
+    padding: 0 18px;
+    font-size: 13px;
+}}
+/* The game download bar: fixed 8px high, so the radius stays at half. */
+QProgressBar#downloadBar {{ border-radius: 4px; }}
+QProgressBar#downloadBar::chunk {{ border-radius: 4px; }}
 QLabel#statusLine {{
     background-color: rgba(10, 16, 28, 190);
     border-radius: 6px;
