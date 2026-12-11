@@ -380,6 +380,7 @@ class MainWindow(QMainWindow):
         self.overlay.open_logs_requested.connect(lambda: self._open_host_path(LAUNCHER_USERDIR))
         self.overlay.open_game_logs_requested.connect(self._open_game_logs)
         self.overlay.update_requested.connect(self._on_update_chip)
+        self.overlay.repair_requested.connect(self._on_repair_requested)
 
     def _on_online_chip(self):
         # Until a server is set up the chip reads "Select a server to begin",
@@ -826,10 +827,13 @@ class MainWindow(QMainWindow):
         controller.progress.connect(self._on_download_progress)
         controller.finished.connect(self._on_download_finished)
 
+    def _download_blocked(self) -> bool:
+        return self.download.is_running() or self.runner.is_running() or self._updating
+
     def start_download(self):
         """Card or main button. A partial download resumes and a game missing
         its exe is repaired in place; anything else asks where to install."""
-        if self.download.is_running() or self.runner.is_running() or self._updating:
+        if self._download_blocked():
             return
         game_dir = self.config.game_dir
         if is_partial_install(game_dir):
@@ -848,6 +852,18 @@ class MainWindow(QMainWindow):
         self.config.game_dir = chosen
         self.config.save()
         self._begin_download("install", chosen)
+
+    def _on_repair_requested(self):
+        """Settings > Verify & repair game files."""
+        self.overlay.close()
+        self.start_repair()
+
+    def start_repair(self):
+        if self._download_blocked():
+            return
+        if not self.config.game_dir:
+            return
+        self._begin_download("repair", self.config.game_dir)
 
     def _begin_download(self, mode: str, game_dir: str):
         try:

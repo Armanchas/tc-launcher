@@ -857,3 +857,24 @@ def test_progress_ticks_skip_the_lock_work(window, monkeypatch):
     assert calls == []
     assert styled == []  # the colour did not change
     assert win.status_line.text() == main_window.format_progress(Progress("downloading", 4, 10, 0))
+
+
+def test_repair_request_from_settings_starts_a_repair(window):
+    win = window(lambda config, tmp_path: None)
+    fake = _attach_fake(win)
+    win.overlay.open_section("game")
+    win.overlay.repair_requested.emit()
+    assert win.overlay.isHidden()
+    assert fake.started == [("repair", win.config.game_dir, win.config.manifest_url())]
+
+
+def test_repair_request_goes_through_the_guards(window, monkeypatch):
+    win = window(lambda config, tmp_path: None)
+    fake = _attach_fake(win)
+    monkeypatch.setattr(win.runner, "is_running", lambda: True)
+    win.overlay.repair_requested.emit()
+    assert fake.started == []
+    monkeypatch.setattr(win.runner, "is_running", lambda: False)
+    win.overlay.repair_requested.emit()
+    win.overlay.repair_requested.emit()  # a download is now running
+    assert len(fake.started) == 1

@@ -650,3 +650,44 @@ def test_server_change_resets_the_online_lists(make):
     overlay.server.url_edit.setText("http://new/")
     overlay.server.save_button.click()
     assert calls == [1]
+
+
+# --- verify & repair ---
+
+def test_repair_button_emits_repair_requested(make):
+    overlay = make()
+    got = []
+    overlay.repair_requested.connect(lambda: got.append(1))
+    overlay.open_section("game")
+    assert overlay.game.repair_button.text() == "Verify & repair game files"
+    overlay.game.repair_button.click()
+    assert got == [1]
+
+
+def test_repair_button_locked_while_the_game_runs(make):
+    overlay = make()
+    overlay.open_section("game")
+    assert overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(True)
+    assert not overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(False)
+    assert overlay.game.repair_button.isEnabled()
+
+
+def test_repair_button_disabled_without_a_game_dir(make, config):
+    config.game_dir = ""
+    overlay = make()
+    overlay.open_section("game")
+    assert not overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(True)
+    overlay.set_game_running(False)
+    assert not overlay.game.repair_button.isEnabled()
+
+
+def test_repair_button_follows_the_game_folder_field(make, config, tmp_path):
+    overlay = make()
+    overlay.open_section("game")
+    _type(overlay.game.game_dir_edit, "")
+    assert not overlay.game.repair_button.isEnabled()
+    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "elsewhere"))
+    assert overlay.game.repair_button.isEnabled()

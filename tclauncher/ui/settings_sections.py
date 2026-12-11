@@ -155,6 +155,8 @@ def _browse_row(owner: QWidget, edit: QLineEdit, directory: bool, on_pick):
 
 
 class GameSection(Section):
+    repair_requested = Signal()
+
     def __init__(self, config: ConfigManager, parent: QWidget | None = None):
         super().__init__(parent)
         self.config = config
@@ -165,6 +167,13 @@ class GameSection(Section):
         row, self.game_dir_browse = _browse_row(self, self.game_dir_edit, True, self._commit_game_dir)
         self.game_dir_error = _error_label()
         self.field("Game folder", row, self.game_dir_error)
+
+        self.repair_button = QPushButton("Verify & repair game files")
+        self.repair_button.clicked.connect(self.repair_requested.emit)
+        repair_row = QHBoxLayout()
+        repair_row.addWidget(self.repair_button)
+        repair_row.addStretch()
+        self._layout.addLayout(repair_row)
 
         self.args_edit = QLineEdit(shlex.join(config.run_args))
         self.args_edit.setPlaceholderText("Extra game command-line flags, e.g. -log")
@@ -196,8 +205,17 @@ class GameSection(Section):
         self.discord_check.toggled.connect(self._commit_discord)
         self._layout.addWidget(self.discord_check)
 
-        self._lockables = [self.game_dir_edit, self.game_dir_browse]
+        self._lockables = [self.game_dir_edit, self.game_dir_browse, self.repair_button]
+        self._refresh_repair()
         self.finish()
+
+    def _refresh_repair(self):
+        """Repair needs a game folder and an unlocked section."""
+        self.repair_button.setEnabled(bool(self.config.game_dir) and not self._locked)
+
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
+        super().set_locked(locked, note)
+        self._refresh_repair()
 
     def showEvent(self, event):
         # The main window's Locate... changes the folder behind this field's
@@ -205,6 +223,7 @@ class GameSection(Section):
         super().showEvent(event)
         if not self.game_dir_edit.isModified():
             self.game_dir_edit.setText(self.config.game_dir)
+        self._refresh_repair()
 
     def _commit_game_dir(self):
         # Only text the player edited is saved. The overlay commits every
@@ -224,6 +243,7 @@ class GameSection(Section):
         if value != self.config.game_dir:
             self.config.game_dir = value
             self.config.save()
+        self._refresh_repair()
 
     def _commit_args(self):
         try:
