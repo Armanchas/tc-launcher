@@ -9,6 +9,7 @@ dependencies = [
     "PySide6",
     "requests",
     "xxhash",
+    "zstandard",
 ]
 
 [project.optional-dependencies]

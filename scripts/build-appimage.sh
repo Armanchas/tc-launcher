@@ -28,6 +28,7 @@ ENTRYPOINT
 
 # 1) PyInstaller onedir bundle (onefile would double-extract inside AppImage)
 "$VENV/bin/pyinstaller" --noconfirm --windowed --onedir \
+    --hidden-import zstandard.backend_c \
     --name tclauncher \
     --distpath build \
     --workpath build/pyinstaller \

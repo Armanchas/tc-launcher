@@ -67,6 +67,15 @@ def local_appdata_dir(config) -> str:
     return os.path.join(prefix, "drive_c", "users", "steamuser", "AppData", "Local")
 
 
+def default_install_dir() -> str:
+    """Where a fresh game download goes: <home>/Games/The Cycle."""
+    if IS_WINDOWS:
+        home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    else:
+        home = os.path.expanduser("~")
+    return os.path.join(home, "Games", "The Cycle")
+
+
 def game_log_path(config) -> str:
     """The game's UE log for this platform."""
     return os.path.join(local_appdata_dir(config), _LOG_TAIL)

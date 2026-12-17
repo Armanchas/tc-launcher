@@ -27,6 +27,10 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match APP_VERSION $v"
             exit 1
           fi
+      # The release's text. Fails here, before the build, if it is missing.
+      - name: Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 scripts/release-notes.py "$GITHUB_REF_NAME" release-notes.md
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,6 +52,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/TCLauncher-*-x86_64.AppImage
+          # Only this job sets the text; the Windows job leaves it as it is.
+          body_path: release-notes.md
 
   build-windows:
     runs-on: windows-latest

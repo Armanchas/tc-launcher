@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..community import (NAMES_SHOWN, MatchRow, count_label, is_ongoing, player_line,
                          relative_time, summarize_all)
-from ..config import ConfigManager, is_game_dir, is_game_without_exe
+from ..config import (DISCORD_INVITE, OFFICIAL_SERVER, ConfigManager, current_server_addr, is_game_dir,
+                      is_game_without_exe, is_partial_install)
 from ..desktop import open_url
 from ..mods import Mod, ModManager, ModStatus
 from ..platforms import IS_WINDOWS
@@ -52,12 +53,14 @@ from .workers import run_worker
 # The Game folder field's inline errors; the folder is not saved.
 GAME_DIR_NOT_GAME = ("That folder doesn't contain the game. Pick the folder usually "
                      "named 'Release', the one holding Prospect/. Not saved.")
-GAME_DIR_EXE_MISSING = ("That folder holds The Cycle, but its exe is missing — a mod or "
-                        "your antivirus may have removed it. Reinstall the game files. "
-                        "Not saved.")
+GAME_DIR_EXE_MISSING = ("The game's exe is missing in this folder. Use Repair game on the "
+                        "main screen to download it again.")
+GAME_DIR_PARTIAL = ("The game download in this folder isn't finished. "
+                    "Use Resume download on the main screen.")
 
 LOCK_NOTE = "Close the game to change this"
-DISCORD_INVITE = "https://discord.gg/8hNgwXc9m2"
+LOCK_NOTE_DOWNLOAD = "Finish or cancel the download to change this"
+LOCK_NOTE_MODS = "Wait for the mods to finish installing to change this"
 GITHUB_URL = f"https://github.com/{DEFAULT_REPO}"
 WEBSITE_URL = "https://tc-stormrunners.xyz/"
 
@@ -110,8 +113,9 @@ class Section(QWidget):
         if error is not None:
             self._layout.addWidget(error)
 
-    def set_locked(self, locked: bool):
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
         self._locked = locked
+        self.lock_note.setText(note)
         for widget in self._lockables:
             widget.setEnabled(not locked)
         self.lock_note.setVisible(locked and bool(self._lockables))
@@ -154,16 +158,37 @@ def _browse_row(owner: QWidget, edit: QLineEdit, directory: bool, on_pick):
 
 
 class GameSection(Section):
+    repair_requested = Signal()
+
     def __init__(self, config: ConfigManager, parent: QWidget | None = None):
         super().__init__(parent)
         self.config = config
+        # Two reasons to lock: the game (or a download) is running, or the
+        # Mods section is installing -- a repair or a folder change would
+        # race the install's writes and its mods.json.
+        self._run_locked = False
+        self._run_note = LOCK_NOTE
+        self._mods_installing = False
 
         self.game_dir_edit = QLineEdit(config.game_dir)
         self.game_dir_edit.setPlaceholderText("The folder usually named 'Release'")
         self.game_dir_edit.editingFinished.connect(self._commit_game_dir)
         row, self.game_dir_browse = _browse_row(self, self.game_dir_edit, True, self._commit_game_dir)
         self.game_dir_error = _error_label()
+        # Informational, not an error: the folder is saved (Repair game fixes it).
+        self.game_dir_note = QLabel(GAME_DIR_EXE_MISSING)
+        self.game_dir_note.setObjectName("dim")
+        self.game_dir_note.setWordWrap(True)
+        self.game_dir_note.hide()
         self.field("Game folder", row, self.game_dir_error)
+        self._layout.addWidget(self.game_dir_note)
+
+        self.repair_button = QPushButton("Verify and repair game files")
+        self.repair_button.clicked.connect(self.repair_requested.emit)
+        repair_row = QHBoxLayout()
+        repair_row.addWidget(self.repair_button)
+        repair_row.addStretch()
+        self._layout.addLayout(repair_row)
 
         self.args_edit = QLineEdit(shlex.join(config.run_args))
         self.args_edit.setPlaceholderText("Extra game command-line flags, e.g. -log")
@@ -195,8 +220,31 @@ class GameSection(Section):
         self.discord_check.toggled.connect(self._commit_discord)
         self._layout.addWidget(self.discord_check)
 
-        self._lockables = [self.game_dir_edit, self.game_dir_browse]
+        self._lockables = [self.game_dir_edit, self.game_dir_browse, self.repair_button]
+        self._refresh_repair()
         self.finish()
+
+    def _refresh_repair(self):
+        """Repair needs a game folder and an unlocked section; the note tells
+        the saved folder lacks its exe."""
+        self.repair_button.setEnabled(bool(self.config.game_dir) and not self._locked)
+        folder = self.config.game_dir
+        self.game_dir_note.setText(
+            GAME_DIR_PARTIAL if is_partial_install(folder) else GAME_DIR_EXE_MISSING)
+        self.game_dir_note.setVisible(is_game_without_exe(folder))
+
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
+        self._run_locked, self._run_note = locked, note
+        self._apply_lock()
+
+    def set_mods_installing(self, installing: bool):
+        self._mods_installing = installing
+        self._apply_lock()
+
+    def _apply_lock(self):
+        note = LOCK_NOTE_MODS if self._mods_installing and not self._run_locked else self._run_note
+        super().set_locked(self._run_locked or self._mods_installing, note)
+        self._refresh_repair()
 
     def showEvent(self, event):
         # The main window's Locate... changes the folder behind this field's
@@ -204,6 +252,7 @@ class GameSection(Section):
         super().showEvent(event)
         if not self.game_dir_edit.isModified():
             self.game_dir_edit.setText(self.config.game_dir)
+        self._refresh_repair()
 
     def _commit_game_dir(self):
         # Only text the player edited is saved. The overlay commits every
@@ -213,9 +262,8 @@ class GameSection(Section):
         if not self.game_dir_edit.isModified():
             return
         value = self.game_dir_edit.text().strip()
-        if value and not is_game_dir(value):
-            self.game_dir_error.setText(
-                GAME_DIR_EXE_MISSING if is_game_without_exe(value) else GAME_DIR_NOT_GAME)
+        if value and not is_game_dir(value) and not is_game_without_exe(value):
+            self.game_dir_error.setText(GAME_DIR_NOT_GAME)
             self.game_dir_error.show()
             return
         self.game_dir_error.hide()
@@ -223,6 +271,7 @@ class GameSection(Section):
         if value != self.config.game_dir:
             self.config.game_dir = value
             self.config.save()
+        self._refresh_repair()
 
     def _commit_args(self):
         try:
@@ -427,6 +476,7 @@ class ModsSection(Section):
         self.config = config
         self.buttons: list[QPushButton] = []
         self._installing = False
+        self._pass_running = False  # the main window's mod pass
 
         self.message = QLabel("")
         self.message.setObjectName("dim")
@@ -451,7 +501,21 @@ class ModsSection(Section):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._installing:
+        if not self._installing and not self._pass_running:
+            self.refresh()
+
+    def set_pass_running(self, running: bool):
+        """The main window's mod pass (after a download) is installing.
+        Meanwhile the list is not read -- load_mods() would rewrite mods.json
+        and the shared install record under the pass -- and nothing can be
+        installed here; afterwards the list is read again if it is showing."""
+        self._pass_running = running
+        if running:
+            # Dropped, not disabled: their statuses go stale under the pass,
+            # and the unlock afterwards must have nothing old to enable.
+            self._clear()
+            self.message.setText("Installing mods…")
+        elif self.isVisible() and not self._installing:
             self.refresh()
 
     def refresh(self):
@@ -510,8 +574,9 @@ class ModsSection(Section):
             self.list_layout.insertWidget(self.list_layout.count() - 1, row)
         self.lock_note.setVisible(self._locked and bool(self.buttons))
 
-    def set_locked(self, locked: bool):
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
         self._locked = locked
+        self.lock_note.setText(note)
         for button in self.buttons:
             button.setEnabled(not locked and not self._installing)
         self.lock_note.setVisible(locked and bool(self.buttons))
@@ -815,7 +880,7 @@ class ServerSection(Section):
         self.config = config
         self.backend = backend
         row = QHBoxLayout()
-        self.url_edit = QLineEdit(config.server_discovery_addr or "http://127.0.0.1:8080")
+        self.url_edit = QLineEdit(config.server_discovery_addr or OFFICIAL_SERVER)
         self.url_edit.returnPressed.connect(self._save)
         row.addWidget(self.url_edit, stretch=1)
         self.save_button = QPushButton("Save")
@@ -826,8 +891,28 @@ class ServerSection(Section):
         self.saved_note = QLabel("")
         self.saved_note.setObjectName("dim")
         self._layout.addWidget(self.saved_note)
-        self._lockables = [self.url_edit, self.save_button]
+        self.official_button = QPushButton("Use official server")
+        self.official_button.clicked.connect(self._use_official)
+        official_row = QHBoxLayout()
+        official_row.addWidget(self.official_button)
+        official_row.addStretch()
+        self._layout.addLayout(official_row)
+        self._lockables = [self.url_edit, self.save_button, self.official_button]
+        self._refresh_official()
         self.finish()
+
+    def _refresh_official(self):
+        # Saving the server already in use would only sign the player out.
+        current = (self.config.server_discovery_addr or "").rstrip("/")
+        self.official_button.setEnabled(not self._locked and current != OFFICIAL_SERVER)
+
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
+        super().set_locked(locked, note)
+        self._refresh_official()
+
+    def _use_official(self):
+        self.url_edit.setText(OFFICIAL_SERVER)
+        self._save()
 
     def _fail(self, message: str):
         self.error.setText(message)
@@ -841,9 +926,10 @@ class ServerSection(Section):
         if not url.startswith("http"):
             self._fail("Server address must start with 'http'.")
             return
-        url = url.rstrip("/")
+        url = current_server_addr(url.rstrip("/"))
         self.error.hide()
         self.save_button.setEnabled(False)
+        self.official_button.setEnabled(False)
         self.saved_note.setText("Checking the server…")
         run_worker(self.backend.discover, url,
                    on_finished=lambda status: self._on_discovered(url, status),
@@ -851,6 +937,7 @@ class ServerSection(Section):
 
     def _on_discovered(self, url: str, status: ServerDiscoveryStatus):
         self.save_button.setEnabled(not self._locked)
+        self._refresh_official()
         if status == ServerDiscoveryStatus.LAUNCHER_OUTDATED:
             self._fail("Your launcher version is incompatible with this server.")
             return
@@ -861,12 +948,13 @@ class ServerSection(Section):
         self.config.save()
         self.url_edit.setText(url)
         self.saved_note.setText("Saved.")
+        self._refresh_official()
         self.changed.emit()
 
     def revert_invalid(self):
         self.error.hide()
         self.saved_note.setText("")
-        self.url_edit.setText(self.config.server_discovery_addr or "http://127.0.0.1:8080")
+        self.url_edit.setText(self.config.server_discovery_addr or OFFICIAL_SERVER)
 
 
 class AboutSection(Section):

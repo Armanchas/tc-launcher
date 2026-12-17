@@ -45,7 +45,8 @@ class BackendClient:
             self.config.backend_data = res.json()
             return ServerDiscoveryStatus.OK
         except Exception as e:
-            logger.exception(e)
+            # One line: this repeats for as long as the server is unreachable.
+            logger.error("Server discovery failed: %s", e)
             return ServerDiscoveryStatus.UNKNOWN_ERROR
 
     def server_status(self) -> dict | None:

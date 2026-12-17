@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 from tclauncher import platforms
 from tclauncher.backend import ServerDiscoveryStatus
-from tclauncher.config import GAME_EXE_RELPATH, ConfigManager
+from tclauncher.config import GAME_EXE_RELPATH, OFFICIAL_SERVER, ConfigManager
 from tclauncher.mods import Mod, ModStatus
 from tclauncher.ui import settings_overlay, settings_sections
 from tclauncher.ui.settings_overlay import SettingsOverlay
@@ -234,12 +234,22 @@ def test_game_folder_without_the_game_is_refused_inline(make, config, tmp_path):
     assert _saved(config).game_dir == before
 
 
-def test_game_folder_missing_its_exe_says_so(make, config, tmp_path):
+def test_settings_field_saves_folder_without_exe_with_note(make, config, tmp_path):
     overlay = make()
-    before = config.game_dir
-    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "broken", with_exe=False))
-    assert _saved(config).game_dir == before
-    assert "exe is missing" in overlay.game.game_dir_error.text()
+    overlay.open_section("game")
+    target = _game_folder(tmp_path / "broken", with_exe=False)
+    _type(overlay.game.game_dir_edit, target)
+    assert _saved(config).game_dir == target
+    note = overlay.game.game_dir_note
+    assert not note.isHidden()
+    assert note.objectName() == "dim"
+    assert note.text() == ("The game's exe is missing in this folder. Use Repair game "
+                           "on the main screen to download it again.")
+    assert overlay.game.game_dir_error.isHidden()
+    assert overlay.game.repair_button.isEnabled()
+    # A normal folder hides the note again.
+    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "good"))
+    assert note.isHidden()
 
 
 def test_game_folder_parent_of_release_is_refused(make, config, tmp_path):
@@ -650,3 +660,120 @@ def test_server_change_resets_the_online_lists(make):
     overlay.server.url_edit.setText("http://new/")
     overlay.server.save_button.click()
     assert calls == [1]
+
+
+# --- verify & repair ---
+
+def test_repair_button_emits_repair_requested(make):
+    overlay = make()
+    got = []
+    overlay.repair_requested.connect(lambda: got.append(1))
+    overlay.open_section("game")
+    assert overlay.game.repair_button.text() == "Verify and repair game files"
+    overlay.game.repair_button.click()
+    assert got == [1]
+
+
+def test_repair_button_locked_while_the_game_runs(make):
+    overlay = make()
+    overlay.open_section("game")
+    assert overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(True)
+    assert not overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(False)
+    assert overlay.game.repair_button.isEnabled()
+
+
+def test_game_folder_and_repair_locked_while_a_mod_installs(make, held_install):
+    overlay = make(mods=FakeMods([_mod(ModStatus.NOT_INSTALLED)]))
+    overlay.open_section("mods")
+    overlay.mods.buttons[0].click()
+    game = overlay.game
+    assert not game.repair_button.isEnabled()
+    assert not game.game_dir_edit.isEnabled()
+    assert not game.game_dir_browse.isEnabled()
+    assert game.env_table.isEnabled()  # only what touches the game folder
+    assert game.lock_note.text() == "Wait for the mods to finish installing to change this"
+    held_install[0](None)  # the install finishes
+    assert game.repair_button.isEnabled()
+    assert game.game_dir_edit.isEnabled()
+
+
+def test_repair_button_disabled_without_a_game_dir(make, config):
+    config.game_dir = ""
+    overlay = make()
+    overlay.open_section("game")
+    assert not overlay.game.repair_button.isEnabled()
+    overlay.set_game_running(True)
+    overlay.set_game_running(False)
+    assert not overlay.game.repair_button.isEnabled()
+
+
+def test_repair_button_follows_the_game_folder_field(make, config, tmp_path):
+    overlay = make()
+    overlay.open_section("game")
+    _type(overlay.game.game_dir_edit, "")
+    assert not overlay.game.repair_button.isEnabled()
+    _type(overlay.game.game_dir_edit, _game_folder(tmp_path / "elsewhere"))
+    assert overlay.game.repair_button.isEnabled()
+
+
+def test_partial_install_note_does_not_claim_the_exe_is_missing(make, config, tmp_path):
+    from tclauncher.config import DOWNLOAD_STAGING_DIR, INSTALL_MARKER
+    overlay = make()
+    overlay.open_section("game")
+    target = _game_folder(tmp_path / "half")  # exe present
+    marker = tmp_path / "half" / DOWNLOAD_STAGING_DIR / INSTALL_MARKER
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    _type(overlay.game.game_dir_edit, target)
+    assert _saved(config).game_dir == target
+    note = overlay.game.game_dir_note
+    assert not note.isHidden()
+    assert note.text() == ("The game download in this folder isn't finished. "
+                           "Use Resume download on the main screen.")
+    assert "exe is missing" not in note.text()
+
+
+# --- the official server ---
+
+def test_saving_a_retired_address_saves_the_official_one(make, config, sync_workers):
+    backend = FakeBackend()
+    overlay = make(backend=backend)
+    overlay.open_section("server")
+    overlay.server.url_edit.setText("http://145.239.1.165/")
+    overlay.server.save_button.click()
+    assert backend.discovered == [OFFICIAL_SERVER]
+    assert config.server_discovery_addr == OFFICIAL_SERVER
+    assert overlay.server.url_edit.text() == OFFICIAL_SERVER
+
+
+def test_official_button_switches_back_from_another_server(make, config, sync_workers):
+    config.server_discovery_addr = "http://127.0.0.1:40001"
+    overlay = make(backend=FakeBackend())
+    changed = []
+    overlay.server_changed.connect(lambda: changed.append(1))
+    overlay.open_section("server")
+    button = overlay.server.official_button
+    assert button.text() == "Use official server" and button.isEnabled()
+    button.click()
+    assert config.server_discovery_addr == OFFICIAL_SERVER and changed == [1]
+    # Saving again would only sign the player out.
+    assert not button.isEnabled()
+    overlay.set_game_running(True)
+    overlay.set_game_running(False)
+    assert not button.isEnabled()
+
+
+def test_official_button_locks_with_the_section(make, config):
+    config.server_discovery_addr = "http://127.0.0.1:40001"
+    overlay = make()
+    overlay.set_game_running(True)
+    assert not overlay.server.official_button.isEnabled()
+    overlay.set_game_running(False)
+    assert overlay.server.official_button.isEnabled()
+
+
+def test_server_field_suggests_the_official_server(make, config):
+    config.server_discovery_addr = None
+    assert make().server.url_edit.text() == OFFICIAL_SERVER
