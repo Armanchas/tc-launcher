@@ -20,9 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import ConfigManager, is_partial_install
-from ..gamedownload import Manifest, fetch_manifest, free_space_needed, plan_install, resolve_install_dir
+from ..gamedownload import (Manifest, ManifestUnreachable, fetch_manifest, free_space_needed,
+                            plan_install, resolve_install_dir)
 from ..platforms import default_install_dir
-from .game_download import GB
+from .game_download import GB, UNREACHABLE
 from .workers import run_worker
 
 MANIFEST_UNREADABLE = "Couldn't read the download list"
@@ -30,6 +31,8 @@ FOLDER_UNREADABLE = "Couldn't check that folder"
 NOT_ENOUGH_SPACE = "Not enough free space"
 #: Typing re-measures the folder once it has been still this long.
 REMEASURE_MS = 400
+#: An unreachable server is asked again this often while the dialog is open.
+RETRY_MS = 5000
 
 
 def available_space(path: str) -> int:
@@ -80,6 +83,10 @@ class InstallDialog(QDialog):
         self._remeasure_timer.setSingleShot(True)
         self._remeasure_timer.setInterval(REMEASURE_MS)
         self._remeasure_timer.timeout.connect(self._remeasure)
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.setInterval(RETRY_MS)
+        self._retry_timer.timeout.connect(self._measure)
         self.folder_edit.textChanged.connect(self._on_folder_edited)
         row.addWidget(self.folder_edit, 1)
         browse = QPushButton("Browse…")
@@ -108,6 +115,7 @@ class InstallDialog(QDialog):
     def done(self, result: int) -> None:
         self._closed = True
         self._remeasure_timer.stop()
+        self._retry_timer.stop()
         super().done(result)
 
     def chosen_dir(self) -> str:
@@ -147,7 +155,7 @@ class InstallDialog(QDialog):
         folder = self.chosen_dir() if self.folder_edit.text().strip() else default_install_dir()
         run_worker(measure, self.config.manifest_url(), folder, self._manifest,
                    on_finished=lambda r: self._measured(generation, r),
-                   on_failed=lambda e: self._failed(generation))
+                   on_failed=lambda e: self._failed(generation, e))
 
     def _current(self, generation: int) -> bool:
         # Closed (and maybe deleted), or an older folder's answer.
@@ -167,13 +175,17 @@ class InstallDialog(QDialog):
         self._restyle(self.size_label)
         self._update_install_enabled()
 
-    def _failed(self, generation: int):
+    def _failed(self, generation: int, error: Exception):
         if not self._current(generation):
             return
         self._measuring = False
         self._fits = False
-        self.size_label.setText(FOLDER_UNREADABLE if self._manifest is not None
-                                else MANIFEST_UNREADABLE)
+        if isinstance(error, ManifestUnreachable):
+            text = UNREACHABLE
+            self._retry_timer.start()
+        else:
+            text = FOLDER_UNREADABLE if self._manifest is not None else MANIFEST_UNREADABLE
+        self.size_label.setText(text)
         self.size_label.setObjectName("fieldError")
         self._restyle(self.size_label)
         self._update_install_enabled()

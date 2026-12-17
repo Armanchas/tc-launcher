@@ -669,7 +669,7 @@ def test_repair_button_emits_repair_requested(make):
     got = []
     overlay.repair_requested.connect(lambda: got.append(1))
     overlay.open_section("game")
-    assert overlay.game.repair_button.text() == "Verify & repair game files"
+    assert overlay.game.repair_button.text() == "Verify and repair game files"
     overlay.game.repair_button.click()
     assert got == [1]
 

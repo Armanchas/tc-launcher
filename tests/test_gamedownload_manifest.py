@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from tclauncher.gamedownload import ManifestError, fetch_manifest, parse_manifest
+from tclauncher.gamedownload import ManifestError, ManifestUnreachable, fetch_manifest, parse_manifest
 
 URL = "https://dl.example/game/manifest.json"
 GOOD = {"format": 1, "build": "b1", "base": "b1/", "files": [
@@ -100,3 +100,20 @@ def test_totals():
     m = parse_manifest(data, URL)
     assert m.total_size == 13
     assert m.total_zsize == 6
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_a_server_hiccup_is_unreachable(http_server, status):
+    http_server.statuses["/m.json"] = [status]
+    with pytest.raises(ManifestUnreachable):
+        fetch_manifest(http_server.url + "/m.json")
+
+
+def test_unreachable_is_told_apart_from_a_bad_list(http_server):
+    with pytest.raises(ManifestUnreachable):
+        fetch_manifest("http://127.0.0.1:1/m.json")
+    http_server.files["/m.json"] = b"<html>hi</html>"
+    for url in (http_server.url + "/nope.json", http_server.url + "/m.json", "not a url"):
+        with pytest.raises(ManifestError) as e:
+            fetch_manifest(url)
+        assert not isinstance(e.value, ManifestUnreachable)

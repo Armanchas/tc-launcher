@@ -32,7 +32,10 @@ MANIFEST_FORMAT = 1
 CONCURRENCY = 4
 HASH_CHUNK = 4 * 1024 * 1024
 DOWNLOAD_CHUNK = 1024 * 1024
-RETRY_DELAYS: tuple[float, ...] = (1, 2, 4)
+# Waits between attempts that moved no bytes: about five minutes in all (plus the
+# attempts' own timeouts), so an outage of a few minutes doesn't end a download.
+RETRY_DELAYS: tuple[float, ...] = (1, 2, 4, 8, 15) + (30,) * 9
+STALL_AFTER = 5.0  # no bytes from any file for this long: tell the player
 HTTP_TIMEOUT = (5, 30)  # connect, read
 PROGRESS_INTERVAL = 0.1
 SPEED_WINDOW = 5.0
@@ -43,6 +46,10 @@ _DEVICE_RE = re.compile(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?")
 
 class ManifestError(Exception):
     """The manifest could not be fetched or is not one we accept."""
+
+
+class ManifestUnreachable(ManifestError):
+    """The server did not answer, or not usefully: worth another try."""
 
 
 @dataclass(frozen=True)
@@ -127,7 +134,11 @@ def fetch_manifest(url: str, session: requests.Session | None = None) -> Manifes
     try:
         resp = getter.get(url, headers={"User-Agent": USER_AGENT}, timeout=(3, 10))
     except requests.RequestException as e:
-        raise ManifestError(f"could not fetch the manifest: {e}") from e
+        # A malformed URL is also a ValueError; retrying that is pointless.
+        kind = ManifestError if isinstance(e, ValueError) else ManifestUnreachable
+        raise kind(f"could not fetch the manifest: {e}") from e
+    if resp.status_code >= 500 or resp.status_code in (408, 429):
+        raise ManifestUnreachable(f"manifest fetch answered HTTP {resp.status_code}")
     if resp.status_code != 200:
         raise ManifestError(f"manifest fetch answered HTTP {resp.status_code}")
     try:
@@ -149,10 +160,13 @@ class FileJob:
 
 @dataclass(frozen=True)
 class Progress:
-    phase: str  # "checking" (bytes hashed) or "downloading" (compressed bytes)
+    # "connecting" (no totals yet), "checking" (bytes hashed) or "downloading"
+    # (compressed bytes)
+    phase: str
     done: int
     total: int
     bytes_per_sec: float = 0.0
+    stalled: bool = False  # nothing is arriving; retrying
 
 
 def _target(game_dir: str, entry: FileEntry, mod_paths: set[str]) -> str:
@@ -331,6 +345,7 @@ class _Tracker:
         self._downloaded = 0  # only grows; the speed is measured on it
         self._samples: collections.deque[tuple[float, int]] = collections.deque()
         self._last: float | None = None
+        self._last_bytes: float | None = None
 
     def add(self, n: int) -> None:
         with self._lock:
@@ -339,10 +354,22 @@ class _Tracker:
                 return
             self._downloaded += n
             now = time.monotonic()
+            self._last_bytes = now
             if self._last is not None and now - self._last < PROGRESS_INTERVAL:
                 return
             snapshot = self._snapshot(now)
         self._on_progress(snapshot)  # never under the lock
+
+    def stalled(self) -> None:
+        """An attempt failed: report it, unless other files are still flowing."""
+        with self._lock:
+            now = time.monotonic()
+            if self._last_bytes is not None and now - self._last_bytes < STALL_AFTER:
+                return
+            self._samples.clear()  # the speed starts over once bytes flow again
+            self._last = None
+            done = max(0, min(self.done, self.total))
+        self._on_progress(Progress("downloading", done, self.total, stalled=True))
 
     def finish(self) -> None:
         with self._lock:
@@ -413,6 +440,7 @@ class _Run:
                         f"Couldn't download {name} ({reason}). "
                         "Check your connection and try again.") from e
                 logger.info("download of %s interrupted (%r); retrying", name, e)
+                self.tracker.stalled()
                 self.wait(RETRY_DELAYS[attempts])
                 attempts += 1
                 continue
@@ -615,6 +643,18 @@ class GameDownloadTask:
         except Exception:
             logger.exception("download on_finished raised")
 
+    def _fetch_manifest(self) -> Manifest:
+        """fetch_manifest with the same patience as the files themselves."""
+        for delay in RETRY_DELAYS:
+            try:
+                return fetch_manifest(self.manifest_url)
+            except ManifestUnreachable as e:
+                logger.info("%s; retrying", e)
+            self._on_progress(Progress("connecting", 0, 0, stalled=True))
+            if self._cancel.wait(delay):
+                raise Cancelled()
+        return fetch_manifest(self.manifest_url)
+
     def _run(self) -> DownloadResult:
         staging = os.path.join(self.game_dir, DOWNLOAD_STAGING_DIR)
         marker = os.path.join(staging, INSTALL_MARKER)
@@ -625,7 +665,13 @@ class GameDownloadTask:
         if self._cancel.is_set():
             return DownloadResult(ok=False, cancelled=True)
         try:
-            manifest = fetch_manifest(self.manifest_url)
+            manifest = self._fetch_manifest()
+        except Cancelled:
+            return DownloadResult(ok=False, cancelled=True)
+        except ManifestUnreachable as e:
+            logger.warning("giving up on the manifest: %s", e)
+            return DownloadResult(ok=False, error="Couldn't reach the download server. "
+                                                  "Check your connection and try again.")
         except ManifestError:
             logger.exception("manifest unreadable")
             return DownloadResult(ok=False, error="Couldn't read the download list")

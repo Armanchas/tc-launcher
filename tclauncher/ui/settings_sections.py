@@ -182,7 +182,7 @@ class GameSection(Section):
         self.field("Game folder", row, self.game_dir_error)
         self._layout.addWidget(self.game_dir_note)
 
-        self.repair_button = QPushButton("Verify & repair game files")
+        self.repair_button = QPushButton("Verify and repair game files")
         self.repair_button.clicked.connect(self.repair_requested.emit)
         repair_row = QHBoxLayout()
         repair_row.addWidget(self.repair_button)

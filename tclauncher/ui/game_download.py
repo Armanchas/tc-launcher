@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 from PySide6.QtCore import QObject, Signal
 
@@ -12,7 +13,14 @@ GB = 1024 ** 3
 MB = 1024 ** 2
 
 
+UNREACHABLE = "Can't reach the download server, retrying…"
+
+
 def format_progress(p: Progress) -> str:
+    if p.stalled:
+        if not p.total:
+            return UNREACHABLE
+        return f"Connection lost, retrying — {p.done / GB:.1f} / {p.total / GB:.1f} GB"
     verb = "Checking game files" if p.phase == "checking" else "Downloading game"
     text = f"{verb} — {p.done / GB:.1f} / {p.total / GB:.1f} GB"
     if p.phase == "downloading" and p.bytes_per_sec > 0:
@@ -73,7 +81,9 @@ class DownloadController(QObject):
             if p.phase != self._phase:
                 self._phase, self._max_done = p.phase, -1
             if p.phase == "downloading" and p.done < self._max_done:
-                return
+                if not p.stalled:
+                    return
+                p = replace(p, done=self._max_done)
             self._max_done = max(self._max_done, p.done)
         self.progress.emit(p)
 

@@ -134,7 +134,7 @@ Already have the game? **Locate...** (on the card, or Settings, Game) still work
 and nothing is downloaded.
 
 If a game file is damaged or missing, for example "The game's exe is missing"
-or "Game files changed", use **Settings, Game, Verify & repair game files**
+or "Game files changed", use **Settings, Game, Verify and repair game files**
 (or **Repair game** on the card). It checks every game file and downloads again
 only what is wrong. It never touches files a mod installed, and your own files
 (screenshots, ReShade) are left alone. Afterwards it reinstalls any of the
@@ -168,10 +168,10 @@ them; press Esc, ✕ or click outside to close. A value the launcher can't read
 (for example launch flags with an unclosed quote) is shown in red and not saved.
 
 While the game is running, settings that would break it are locked until it
-closes: Server, game folder, Verify & repair, Proton, prefix, umu-run, Gamescope, mod installs,
+closes: Server, game folder, Verify and repair, Proton, prefix, umu-run, Gamescope, mod installs,
 and Log out.
 
-- **Game:** game folder, **Verify & repair game files**, launch flags (e.g. `-log`), environment variables, and
+- **Game:** game folder, **Verify and repair game files**, launch flags (e.g. `-log`), environment variables, and
   **Show game status on Discord** (on by default)
 - **Mods:** each mod's status, with Install / Update / Reinstall
 - **Online:** who is online right now and the 10 latest matches, with how long
@@ -281,18 +281,19 @@ means Steam was fine, versus `conditions not met`, which means it was not.
 The launcher needs room for the finished game (about 22 GB) plus a little
 for the file being unpacked; the dialog and the error name how much more you
 need. Free the space or pick another folder, then press Resume. For "Couldn't
-read the download list" or "Couldn't download ...", the launcher could not reach
+reach the download server" or "Couldn't download ...", the launcher could not reach
 `dl.tc-stormrunners.xyz`: check your connection, and that a firewall, VPN, DNS
-filter or school/work network is not blocking that address. It retries a
-few times by itself and keeps what it already downloaded, so pressing Resume
-later costs nothing. Details are in `launcher.log`.
+filter or school/work network is not blocking that address. While the status
+reads "Connection lost, retrying" it keeps trying by itself for at least five
+minutes. It keeps what it already downloaded, so pressing Resume later costs
+nothing. Details are in `launcher.log`.
 
 **"Game files changed" when pressing Play**
 
 The launcher won't start the game while the game's pak folders hold a pak it
 doesn't know (one that is neither part of the game nor installed by a mod), or
 while a game file is changed or missing. The dialog lists each file. Remove the
-unknown ones; for a changed or missing game file, use Settings, Game, Verify & repair
+unknown ones; for a changed or missing game file, use Settings, Game, Verify and repair
 game files (or restore it from your copy of the game). Paks under `Prospect/Saved/Paks` in your local app data are always
 listed: nothing legitimate goes there. A `Couldn't read:` line means the
 launcher was not allowed to open that file or folder; check its permissions,
@@ -305,7 +306,7 @@ from `Prospect/Binaries/Win64`. On launcher 1.2.2 and older this happens when a
 mod that brings its own exe is removed, for example after switching to a
 server that does not offer it; an antivirus can also remove an edited exe.
 Press **Repair game** on the launcher's card, or use Settings, Game,
-**Verify & repair game files**; it downloads the exe again (or reinstalls the
+**Verify and repair game files**; it downloads the exe again (or reinstalls the
 mod that owns it, when a server is chosen), then press Play. If
 the repair cannot reach the download server, reinstall the game files or copy
 the exe back from another copy of the game instead. Newer launchers keep the original exe when a mod replaces it

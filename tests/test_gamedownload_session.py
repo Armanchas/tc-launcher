@@ -114,6 +114,39 @@ def test_manifest_error_reported(http_server, tmp_path):
     assert r.error == "Couldn't read the download list"
 
 
+def test_manifest_fetch_is_retried(http_server, tmp_path):
+    url = serve(http_server, FILES)
+    http_server.statuses["/game/manifest.json"] = [503, 503]
+    r, progress = run_task("install", str(tmp_path), url)
+    assert r.ok
+    assert [p.stalled for p in progress[:2]] == [True, True]
+
+
+def test_unreachable_manifest_names_the_connection(http_server, tmp_path):
+    url = serve(http_server, FILES)
+    http_server.statuses["/game/manifest.json"] = [503] * 20
+    r, _ = run_task("install", str(tmp_path), url)
+    assert not r.ok and not r.cancelled
+    assert r.error == ("Couldn't reach the download server. "
+                       "Check your connection and try again.")
+    assert len(http_server.requests) == 1 + len(gd.RETRY_DELAYS)
+
+
+def test_a_bad_manifest_is_not_retried(http_server, tmp_path):
+    http_server.files["/game/manifest.json"] = b"<html>nope</html>"
+    run_task("install", str(tmp_path), http_server.url + "/game/manifest.json")
+    assert len(http_server.requests) == 1
+
+
+def test_cancel_wakes_the_manifest_backoff(http_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(gd, "RETRY_DELAYS", (30, 30))
+    url = serve(http_server, FILES)
+    http_server.statuses["/game/manifest.json"] = [503] * 5
+    t0 = time.monotonic()
+    r, _ = run_task("install", str(tmp_path), url, cancel_on_progress=True)
+    assert r.cancelled and time.monotonic() - t0 < 5
+
+
 def test_on_finished_called_once_on_unexpected_exception(http_server, tmp_path, monkeypatch):
     url = serve(http_server, FILES)
 
@@ -175,6 +208,26 @@ def test_format_progress():
     assert format_progress(Progress("downloading", int(3.2 * gb), int(8.6 * gb))) \
         == "Downloading game — 3.2 / 8.6 GB"
     assert format_progress(Progress("downloading", 90, 100, 10)).endswith("· <1 min left")
+
+
+def test_format_progress_while_stalled():
+    from tclauncher.ui.game_download import format_progress
+    gb = 1024 ** 3
+    assert format_progress(Progress("downloading", int(3.2 * gb), int(8.6 * gb), stalled=True)) \
+        == "Connection lost, retrying — 3.2 / 8.6 GB"
+    assert format_progress(Progress("connecting", 0, 0, stalled=True)) \
+        == "Can't reach the download server, retrying…"
+
+
+def test_controller_passes_a_stall_without_stepping_back(qapp):
+    from tclauncher.ui.game_download import DownloadController
+    c = DownloadController()
+    got = []
+    c.progress.connect(got.append)
+    c._on_progress(Progress("downloading", 50, 100, 5))
+    c._on_progress(Progress("downloading", 40, 100, stalled=True))  # a part was dropped
+    qapp.processEvents()
+    assert [(p.done, p.stalled) for p in got] == [(50, False), (50, True)]
 
 
 def test_controller_delivers_signals(qapp, http_server, tmp_path):

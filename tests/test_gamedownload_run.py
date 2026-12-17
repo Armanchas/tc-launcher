@@ -389,3 +389,37 @@ def test_progress_never_overshoots_on_a_corrupt_retry(http_server, tmp_path, mon
     assert calls == [1]
     assert max(rec.dones) <= rec.total and rec.dones[-1] == rec.total
     assert all(p.done <= p.total for p in seen) and seen[-1].done == seen[-1].total
+
+
+def test_default_budget_rides_out_a_five_minute_outage():
+    # The `fast` fixture patches the module value; read the real one fresh.
+    import importlib.util
+    spec = importlib.util.find_spec("tclauncher.gamedownload")
+    source = open(spec.origin, encoding="utf-8").read()
+    line = next(l for l in source.splitlines() if l.startswith("RETRY_DELAYS"))
+    delays = eval(line.split("=", 1)[1])
+    assert sum(delays) >= 300 and max(delays) <= 30
+    assert delays[:3] == (1, 2, 4)
+
+
+def test_a_stall_is_reported_until_bytes_flow_again(http_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(gd, "STALL_AFTER", 0)
+    root = str(tmp_path)
+    data = os.urandom(30_000)
+    m, jobs = make(http_server, {"x.pak": data}, root)
+    http_server.statuses["/game/b1/x.pak.zst"] = [503, 503]
+    seen = run(m, jobs, root)
+    assert [p.stalled for p in seen[:2]] == [True, True]
+    assert seen[0].bytes_per_sec == 0 and seen[0].total == m.total_zsize
+    assert len(seen) > 2 and not any(p.stalled for p in seen[2:])
+
+
+def test_no_stall_reported_while_other_files_flow(monkeypatch):
+    seen = []
+    t = gd._Tracker(100, 0, seen.append)
+    t.add(10)
+    t.stalled()  # another file's worker failed just after those bytes
+    assert [p.stalled for p in seen] == [False]
+    monkeypatch.setattr(gd, "STALL_AFTER", 0)
+    t.stalled()
+    assert seen[-1].stalled and seen[-1].done == 10

@@ -6,7 +6,7 @@ import os
 import pytest
 
 from tclauncher.config import DOWNLOAD_STAGING_DIR, INSTALL_MARKER, ConfigManager
-from tclauncher.gamedownload import FileEntry, Manifest, ManifestError
+from tclauncher.gamedownload import FileEntry, Manifest, ManifestError, ManifestUnreachable
 from tclauncher.ui import install_dialog
 from tclauncher.ui.install_dialog import InstallDialog
 
@@ -111,6 +111,37 @@ def test_install_disabled_when_the_manifest_cannot_be_read(qapp, config, sync_wo
     dialog = InstallDialog(config)
     assert dialog.size_label.text() == "Couldn't read the download list"
     assert not dialog.install_button.isEnabled()
+
+
+def test_unreachable_server_is_retried_until_it_answers(qapp, config, sync_worker, monkeypatch):
+    answers = [ManifestUnreachable("timed out"), _manifest()]
+
+    def fetch(url):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(install_dialog, "fetch_manifest", fetch)
+    dialog = InstallDialog(config)
+    assert dialog.size_label.text() == "Can't reach the download server, retrying…"
+    assert not dialog.install_button.isEnabled()
+    assert dialog._retry_timer.isActive()
+    dialog._retry_timer.timeout.emit()
+    assert dialog.size_label.text().startswith("Download ")
+    assert dialog.install_button.isEnabled()
+
+
+def test_no_retry_for_a_bad_list_or_after_closing(qapp, config, sync_worker, monkeypatch):
+    errors = [ManifestError("not JSON"), ManifestUnreachable("timed out")]
+
+    def fetch(url):
+        raise errors.pop(0)
+    monkeypatch.setattr(install_dialog, "fetch_manifest", fetch)
+    assert not InstallDialog(config)._retry_timer.isActive()
+    dialog = InstallDialog(config)
+    assert dialog._retry_timer.isActive()
+    dialog.reject()
+    assert not dialog._retry_timer.isActive()
 
 
 def test_fetch_runs_off_the_gui_thread(qapp, config, monkeypatch):
