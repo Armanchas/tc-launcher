@@ -3,7 +3,7 @@
 What changed for players in each launcher version, newest first. Each version's
 section becomes the text of its GitHub release.
 
-## Unreleased
+## 1.3.0 - 2026-12-16
 
 ### New
 
