@@ -10,7 +10,7 @@ import xxhash
 from tclauncher import config, gamedownload as gd, mods, platforms
 from tclauncher.gamedownload import FileEntry, Manifest
 
-EXE = config.GAME_EXE_RELPATH
+EXE = config.GAME_EXE_RELPATH.replace(os.sep, "/")  # manifest paths are posix everywhere
 
 
 def h(data: bytes) -> str:
