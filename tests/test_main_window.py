@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from tclauncher.backend import ServerDiscoveryStatus
 from tclauncher.config import GAME_EXE_RELPATH, ConfigManager
 from tclauncher.oidc import Protocol
 from tclauncher.ui import main_window, settings_sections
@@ -1318,3 +1319,51 @@ def test_failed_pass_releases_the_status_hold(window, monkeypatch):
     assert win._status_hold is False
     # The released hold resumes the poll, whose population message hides the line.
     assert win.status_line.isHidden()
+
+
+# --- server address and discovery ---
+
+def _discoveries(win):
+    return [(a, k) for fn, a, k in win.worker_calls
+            if getattr(fn, "__name__", "") == "discover"]
+
+
+def _on_server(config, tmp_path):
+    config.server_discovery_addr = "http://server.example"
+
+
+def test_moved_player_is_told_to_log_in(window):
+    def prep(config, tmp_path):
+        _on_server(config, tmp_path)
+        config.server_moved = True
+    win = window(prep)
+    assert win.status_line.text() == "Server address updated. Log in with Steam to continue."
+    assert win.status_line.isVisible() and win._status_hold
+    assert win.btn_play.isEnabled() and win.btn_play.text() == "Log in with Steam"
+
+
+def test_discovery_is_asked_again_while_it_fails(window):
+    win = window(_on_server)
+    assert "Select a server" not in win.chip_online.text()
+    assert len(_discoveries(win)) == 1
+    win._poll_status()
+    assert len(_discoveries(win)) == 1  # one at a time
+    _discoveries(win)[0][1]["on_finished"](ServerDiscoveryStatus.UNKNOWN_ERROR)
+    assert win.chip_online.text() == "Server offline"
+    win._poll_status()
+    assert len(_discoveries(win)) == 1  # not on every 5 s poll
+    win._last_discovery -= main_window.REDISCOVER_SECONDS
+    win._poll_status()
+    assert len(_discoveries(win)) == 2
+    win.config.backend_data = {"backend_api": "http://server.example"}
+    _discoveries(win)[1][1]["on_finished"](ServerDiscoveryStatus.OK)
+    assert any(getattr(fn, "__name__", "") == "server_status" for fn, _, _ in win.worker_calls)
+
+
+def test_discovery_answer_for_a_replaced_server_is_not_kept(window):
+    win = window(_on_server)
+    win.config.server_discovery_addr = "http://dev.example"
+    win.config.backend_data = {"backend_api": "http://server.example"}  # the late answer
+    _discoveries(win)[0][1]["on_finished"](ServerDiscoveryStatus.OK)
+    assert _discoveries(win)[-1][0] == ("http://dev.example",)
+    assert len(_discoveries(win)) == 2

@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 from ..backend import BackendClient, ServerDiscoveryStatus
 from ..community import (NAMES_SHOWN, MatchRow, count_label, is_ongoing, player_line,
                          relative_time, summarize_all)
-from ..config import DISCORD_INVITE, ConfigManager, is_game_dir, is_game_without_exe, is_partial_install
+from ..config import (DISCORD_INVITE, OFFICIAL_SERVER, ConfigManager, current_server_addr, is_game_dir,
+                      is_game_without_exe, is_partial_install)
 from ..desktop import open_url
 from ..mods import Mod, ModManager, ModStatus
 from ..platforms import IS_WINDOWS
@@ -879,7 +880,7 @@ class ServerSection(Section):
         self.config = config
         self.backend = backend
         row = QHBoxLayout()
-        self.url_edit = QLineEdit(config.server_discovery_addr or "http://127.0.0.1:8080")
+        self.url_edit = QLineEdit(config.server_discovery_addr or OFFICIAL_SERVER)
         self.url_edit.returnPressed.connect(self._save)
         row.addWidget(self.url_edit, stretch=1)
         self.save_button = QPushButton("Save")
@@ -890,8 +891,28 @@ class ServerSection(Section):
         self.saved_note = QLabel("")
         self.saved_note.setObjectName("dim")
         self._layout.addWidget(self.saved_note)
-        self._lockables = [self.url_edit, self.save_button]
+        self.official_button = QPushButton("Use official server")
+        self.official_button.clicked.connect(self._use_official)
+        official_row = QHBoxLayout()
+        official_row.addWidget(self.official_button)
+        official_row.addStretch()
+        self._layout.addLayout(official_row)
+        self._lockables = [self.url_edit, self.save_button, self.official_button]
+        self._refresh_official()
         self.finish()
+
+    def _refresh_official(self):
+        # Saving the server already in use would only sign the player out.
+        current = (self.config.server_discovery_addr or "").rstrip("/")
+        self.official_button.setEnabled(not self._locked and current != OFFICIAL_SERVER)
+
+    def set_locked(self, locked: bool, note: str = LOCK_NOTE):
+        super().set_locked(locked, note)
+        self._refresh_official()
+
+    def _use_official(self):
+        self.url_edit.setText(OFFICIAL_SERVER)
+        self._save()
 
     def _fail(self, message: str):
         self.error.setText(message)
@@ -905,9 +926,10 @@ class ServerSection(Section):
         if not url.startswith("http"):
             self._fail("Server address must start with 'http'.")
             return
-        url = url.rstrip("/")
+        url = current_server_addr(url.rstrip("/"))
         self.error.hide()
         self.save_button.setEnabled(False)
+        self.official_button.setEnabled(False)
         self.saved_note.setText("Checking the server…")
         run_worker(self.backend.discover, url,
                    on_finished=lambda status: self._on_discovered(url, status),
@@ -915,6 +937,7 @@ class ServerSection(Section):
 
     def _on_discovered(self, url: str, status: ServerDiscoveryStatus):
         self.save_button.setEnabled(not self._locked)
+        self._refresh_official()
         if status == ServerDiscoveryStatus.LAUNCHER_OUTDATED:
             self._fail("Your launcher version is incompatible with this server.")
             return
@@ -925,12 +948,13 @@ class ServerSection(Section):
         self.config.save()
         self.url_edit.setText(url)
         self.saved_note.setText("Saved.")
+        self._refresh_official()
         self.changed.emit()
 
     def revert_invalid(self):
         self.error.hide()
         self.saved_note.setText("")
-        self.url_edit.setText(self.config.server_discovery_addr or "http://127.0.0.1:8080")
+        self.url_edit.setText(self.config.server_discovery_addr or OFFICIAL_SERVER)
 
 
 class AboutSection(Section):

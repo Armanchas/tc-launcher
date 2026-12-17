@@ -81,6 +81,8 @@ DOWNLOAD_PAUSED = "Download paused — resume any time"
 #: A download's closing message (installed, paused...) stays this long before
 #: the population poll may take the status line back.
 DOWNLOAD_MESSAGE_MS = 10_000
+REDISCOVER_SECONDS = 15  # between tries while the server has not answered yet
+SERVER_MOVED = "Server address updated. Log in with Steam to continue."
 # After a download or repair the selected server's mods are installed (the
 # mod pass); these close it when it could not do everything.
 # While the exe is still missing the Mods section and Play are out of reach
@@ -225,7 +227,8 @@ class MainWindow(QMainWindow):
         self.game_exited.connect(self._on_game_exit)
 
         self._refresh_account_ui()
-        self._set_status("Select a server to begin", "offline", population=True)
+        self._set_status("Connecting…" if config.server_discovery_addr
+                         else "Select a server to begin", "offline", population=True)
 
         self._last_status_poll = 0.0
         self.status_timer = QTimer(self)
@@ -233,7 +236,11 @@ class MainWindow(QMainWindow):
         self.status_timer.timeout.connect(self._poll_status)
         self.status_timer.start()
 
+        self._discovering = False
+        self._last_discovery = 0.0
         self._startup_checks()
+        if config.server_moved:
+            self._show_download_message(SERVER_MOVED, "waiting")
         # Never blocks or gates a launch: a failed check is silent, and a build
         # running from source returns (None, False) without touching the network.
         run_worker(update_offer, APP_VERSION,
@@ -475,17 +482,35 @@ class MainWindow(QMainWindow):
 
     def _startup_checks(self):
         if self.config.server_discovery_addr:
-            def on_discovered(status):
-                if status == ServerDiscoveryStatus.LAUNCHER_OUTDATED:
-                    self._set_status("This server requires a newer launcher", "offline")
-                    self._status_hold = True
-                else:
-                    self._poll_status()
-                    self._detect_and_validate_async()
-
-            run_worker(self.backend.discover, self.config.server_discovery_addr,
-                       on_finished=on_discovered)
+            self._discover_async()
         self._check_launcher_update()
+
+    def _discover_async(self):
+        """Fetch the server's endpoints, one request at a time. The status poll
+        asks again while there are none, so a first start during an outage
+        recovers by itself."""
+        if self._discovering:
+            return
+        self._discovering = True
+        self._last_discovery = time.monotonic()
+        addr = self.config.server_discovery_addr
+
+        def on_discovered(status):
+            self._discovering = False
+            if self.config.server_discovery_addr != addr:
+                # The server was changed meanwhile, and discover() stored this
+                # answer over the new server's.
+                self._discover_async()
+            elif status == ServerDiscoveryStatus.LAUNCHER_OUTDATED:
+                self._set_status("This server requires a newer launcher", "offline")
+                self._status_hold = True
+            elif self.config.backend_data is None:
+                self._set_status("Server offline", "offline", population=True)
+            else:
+                self._poll_status()
+                self._detect_and_validate_async()
+
+        run_worker(self.backend.discover, addr, on_finished=on_discovered)
 
     def _check_launcher_update(self):
         if not self.config.server_discovery_addr:
@@ -698,7 +723,11 @@ class MainWindow(QMainWindow):
         if self.runner.is_running() and now - self._last_status_poll < PLAYING_POLL_SECONDS:
             return
         if self.config.backend_data is None:
-            self._set_status("Select a server to begin", "offline", population=True)
+            if self.config.server_discovery_addr:
+                if now - self._last_discovery >= REDISCOVER_SECONDS:
+                    self._discover_async()
+            else:
+                self._set_status("Select a server to begin", "offline", population=True)
             return
         self._last_status_poll = now
 

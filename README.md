@@ -44,9 +44,10 @@ somewhere like `C:\Program Files`, move it or run the launcher as administrator.
 
 ### First run
 
-1. **Choose the server** under Settings (the cog) → Server, using the community
-   server's discovery URL. If you have used the old launcher on this PC, this is
-   already filled in.
+1. **The server** is already set to the official one, `https://play.tc-stormrunners.xyz`.
+   To play on another, enter its address under Settings (the cog) → Server; **Use
+   official server** there switches back. If you used the old launcher on this PC
+   with the server's old address, it is updated for you and you log in once more.
 2. **Log in with Steam.** Your browser opens Steam's sign-in page. An existing
    session from the old launcher carries over and needs no new login.
 3. **Install mods** from the Mods chip at the top right, if the server uses them.
@@ -92,8 +93,8 @@ launcher, or point it at an existing copy once with the Locate link.
    [Getting the game](#getting-the-game)), or **Locate** an existing copy; the
    folder is usually called `Release`. You only need this before pressing Play,
    and Settings (the cog) can set it too.
-2. **Choose the server** under Settings → Server, using the community server's
-   discovery URL.
+2. **The server** is already set to the official one. Change it under Settings →
+   Server only to play on another.
 3. **Log in with Steam** in the browser window that opens.
 4. **Pick a Proton version** under Settings → Proton. Use Refresh after
    installing one.
@@ -178,7 +179,8 @@ and Log out.
   ago each started. A match under 20 minutes old that has not finished reads
   "Ongoing". Clicking the players-online chip at the top right opens it.
   It refreshes every minute while open, or with the refresh button.
-- **Server:** the community server's discovery URL
+- **Server:** the server's address, and **Use official server** to go back to
+  `https://play.tc-stormrunners.xyz`
 - **About:** version and update, links to GitHub, Discord and the website, and
   buttons for the **Launcher logs** and **Game logs** folders
 

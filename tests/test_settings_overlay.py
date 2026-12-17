@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 from tclauncher import platforms
 from tclauncher.backend import ServerDiscoveryStatus
-from tclauncher.config import GAME_EXE_RELPATH, ConfigManager
+from tclauncher.config import GAME_EXE_RELPATH, OFFICIAL_SERVER, ConfigManager
 from tclauncher.mods import Mod, ModStatus
 from tclauncher.ui import settings_overlay, settings_sections
 from tclauncher.ui.settings_overlay import SettingsOverlay
@@ -733,3 +733,47 @@ def test_partial_install_note_does_not_claim_the_exe_is_missing(make, config, tm
     assert note.text() == ("The game download in this folder isn't finished. "
                            "Use Resume download on the main screen.")
     assert "exe is missing" not in note.text()
+
+
+# --- the official server ---
+
+def test_saving_a_retired_address_saves_the_official_one(make, config, sync_workers):
+    backend = FakeBackend()
+    overlay = make(backend=backend)
+    overlay.open_section("server")
+    overlay.server.url_edit.setText("http://145.239.1.165/")
+    overlay.server.save_button.click()
+    assert backend.discovered == [OFFICIAL_SERVER]
+    assert config.server_discovery_addr == OFFICIAL_SERVER
+    assert overlay.server.url_edit.text() == OFFICIAL_SERVER
+
+
+def test_official_button_switches_back_from_another_server(make, config, sync_workers):
+    config.server_discovery_addr = "http://127.0.0.1:40001"
+    overlay = make(backend=FakeBackend())
+    changed = []
+    overlay.server_changed.connect(lambda: changed.append(1))
+    overlay.open_section("server")
+    button = overlay.server.official_button
+    assert button.text() == "Use official server" and button.isEnabled()
+    button.click()
+    assert config.server_discovery_addr == OFFICIAL_SERVER and changed == [1]
+    # Saving again would only sign the player out.
+    assert not button.isEnabled()
+    overlay.set_game_running(True)
+    overlay.set_game_running(False)
+    assert not button.isEnabled()
+
+
+def test_official_button_locks_with_the_section(make, config):
+    config.server_discovery_addr = "http://127.0.0.1:40001"
+    overlay = make()
+    overlay.set_game_running(True)
+    assert not overlay.server.official_button.isEnabled()
+    overlay.set_game_running(False)
+    assert overlay.server.official_button.isEnabled()
+
+
+def test_server_field_suggests_the_official_server(make, config):
+    config.server_discovery_addr = None
+    assert make().server.url_edit.text() == OFFICIAL_SERVER
